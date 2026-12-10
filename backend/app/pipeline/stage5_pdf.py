@@ -353,6 +353,10 @@ def render_legend_svg() -> str:
     return "\n".join(parts)
 
 
+BAR_INNER_PAD = 12.0
+SLOT_X_OFFSET = 0.35  # fraction of a 16th slot between the slot start and its notehead
+
+
 def render_system(
     sys_items: list[dict],
     time_sig: str,
@@ -419,7 +423,7 @@ def render_system(
             parts.append(f'<text x="{rmid:.1f}" y="{Y0-4:.1f}" text-anchor="middle" font-size="14" font-weight="800" fill="#0f172a" font-family="Georgia, serif">{b["rest_bars"]}</text>')
             parts.append(f'<text x="{rmid:.1f}" y="{Y0+46:.1f}" text-anchor="middle" font-size="9.5" font-style="italic" fill="#64748b" font-family="sans-serif">Tacet (無鼓)</text>')
         else:
-            inner_pad = 12.0
+            inner_pad = BAR_INNER_PAD
             beat_w = (bar_w - 2 * inner_pad) / max(1, beats_per_bar)
             trip_by_beat = {t["beat"]: t for t in b.get("tuplets", [])}
             slots = b["slots"]
@@ -430,7 +434,7 @@ def render_system(
                     t_obj = trip_by_beat[beat]
                     parts.append(render_tuplet_beat(t_obj["hits"], t_obj["division"], beat_x0, beat_w, Y0))
                 else:
-                    xs = [beat_x0 + beat_w * (s + 0.35) / 4.0 for s in range(4)]
+                    xs = [beat_x0 + beat_w * (s + SLOT_X_OFFSET) / 4.0 for s in range(4)]
                     up_hits = [[c for c in slots[beat * 4 + s] if c in UPPER_VOICES] for s in range(4)]
                     lo_hits = [[c for c in slots[beat * 4 + s] if c in LOWER_VOICES] for s in range(4)]
                     if any(up_hits):
@@ -577,19 +581,28 @@ def render_score_systems_payload(score: ScoreDocument) -> dict:
             b_end_num = item.get("bar_end", b_start_num)
             b_start = bar_lookup[b_start_num]
             b_end = bar_lookup[b_end_num]
-            bars_meta.append(
-                {
-                    "bar": b_start_num,
-                    "bar_end": b_end_num,
-                    "x": round(bx, 2),
-                    "w": round(bar_w, 2),
-                    "start_sec": b_start.start_sec,
-                    "end_sec": b_end.end_sec,
-                    "is_tacet": bool(item.get("rest_bars")),
-                    "needs_review": bool(item.get("needs_review")),
-                    "section_code": b_start.section_code,
-                }
-            )
+            box = {
+                "bar": b_start_num,
+                "bar_end": b_end_num,
+                "x": round(bx, 2),
+                "w": round(bar_w, 2),
+                "start_sec": b_start.start_sec,
+                "end_sec": b_end.end_sec,
+                "is_tacet": bool(item.get("rest_bars")),
+                "needs_review": bool(item.get("needs_review")),
+                "review_reason": b_start.review_reason,
+                "confidence": b_start.confidence,
+                "section_code": b_start.section_code,
+            }
+            if not item.get("rest_bars") and b_start.beat_times:
+                # Notehead x of every beat (plus the bar-end anchor) so the playhead can follow the engraving.
+                bpb = max(1, len(b_start.beat_times))
+                beat_w = (bar_w - 2 * BAR_INNER_PAD) / bpb
+                box["beat_times"] = [round(t, 4) for t in b_start.beat_times] + [round(b_start.end_sec, 4)]
+                box["beat_x"] = [
+                    round(bx + BAR_INNER_PAD + (k + SLOT_X_OFFSET / 4.0) * beat_w, 2) for k in range(bpb + 1)
+                ]
+            bars_meta.append(box)
 
         systems_payload.append(
             {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -11,8 +12,11 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-# ADTOF LABELS_5 order: [35 (BD), 38 (SD), 47 (TT), 42 (HH), 49 (CY)]
+# ADTOF LABELS_5 order: [35 (BD), 38 (SD), 47 (TT), 42 (HH), 49 (CY + RD)]
 ADTOF_CLASS_ORDER: tuple[str, ...] = ("kick", "snare", "toms", "hh", "cymbals")
+ADTOF_FPS = 100
+ACT_CACHE_NAME = "adtof_act.npz"
+ACT_CACHE_VERSION = 1
 
 DEFAULT_THRESHOLDS: dict[str, float] = {
     "kick": 0.22,
@@ -29,6 +33,15 @@ MIN_WAIT_SEC: dict[str, float] = {
     "toms": 0.060,
     "cymbals": 0.095,
 }
+
+
+@dataclass
+class AdtofOutput:
+    """Picked peaks per class plus the raw [T, 5] frame activations (columns follow ADTOF_CLASS_ORDER)."""
+
+    peaks: dict[str, list[tuple[float, float]]]
+    act: np.ndarray
+    fps: int = ADTOF_FPS
 
 
 def _dedup_peaks_by_wait(
@@ -54,15 +67,70 @@ def _dedup_peaks_by_wait(
     return kept
 
 
+def _pick_peaks(adtof, act: np.ndarray, thresh_map: dict[str, float]) -> dict[str, list[tuple[float, float]]]:
+    thresh_vec = [float(thresh_map[name]) for name in ADTOF_CLASS_ORDER]
+    picker = adtof.PeakPicker(thresholds=thresh_vec, fps=ADTOF_FPS)
+    picked_dict = picker.pick(act[None, :, :], labels=adtof.LABELS_5, label_offset=0)[0]
+    out: dict[str, list[tuple[float, float]]] = {}
+    for col_idx, (class_name, midi_code) in enumerate(zip(ADTOF_CLASS_ORDER, adtof.LABELS_5)):
+        out[class_name] = _dedup_peaks_by_wait(
+            picked_dict.get(int(midi_code), []),
+            act[:, col_idx],
+            fps=ADTOF_FPS,
+            min_wait_sec=MIN_WAIT_SEC[class_name],
+        )
+    return out
+
+
+def _source_signature(path: Path) -> tuple[int, int]:
+    st = path.stat()
+    return int(st.st_size), int(st.st_mtime_ns)
+
+
+def _load_cached_act(drums_path: Path) -> Optional[np.ndarray]:
+    cache_path = drums_path.with_name(ACT_CACHE_NAME)
+    if not cache_path.exists():
+        return None
+    try:
+        with np.load(cache_path) as data:
+            size, mtime_ns = _source_signature(drums_path)
+            if (
+                int(data["version"]) != ACT_CACHE_VERSION
+                or int(data["src_size"]) != size
+                or int(data["src_mtime_ns"]) != mtime_ns
+            ):
+                return None
+            return np.asarray(data["act"], dtype=np.float32)
+    except Exception as exc:
+        logger.warning("Ignoring unreadable ADTOF activation cache %s (%s)", cache_path, exc)
+        return None
+
+
+def _save_cached_act(drums_path: Path, act: np.ndarray) -> None:
+    size, mtime_ns = _source_signature(drums_path)
+    try:
+        np.savez(
+            drums_path.with_name(ACT_CACHE_NAME),
+            act=act.astype(np.float32),
+            version=ACT_CACHE_VERSION,
+            src_size=size,
+            src_mtime_ns=mtime_ns,
+        )
+    except OSError as exc:
+        logger.warning("Could not write ADTOF activation cache (%s)", exc)
+
+
 def run_adtof_on_drums(
     drums_wav: Path,
     thresholds: Optional[dict[str, float]] = None,
     device: str = "auto",
-) -> Optional[dict[str, list[tuple[float, float]]]]:
-    """Run ADTOF FrameRNN on an isolated drums stem and return per-class (time_sec, prob) peaks.
+    use_cache: bool = True,
+) -> Optional[AdtofOutput]:
+    """Run ADTOF FrameRNN on an isolated drums stem and return per-class peaks plus frame activations.
 
-    Returns ``None`` if ``adtof_pytorch`` is not available or inference fails so Stage 3
-    can seamlessly fall back to pure DSP transcription.
+    Activations are cached next to the stem (keyed by the stem's size and mtime) so Stage 3 reruns
+    skip inference. Returns ``None`` if ``adtof_pytorch`` is unavailable or inference fails so Stage 3
+    can fall back to pure DSP transcription.
     """
     drums_path = Path(drums_wav)
     if not drums_path.exists():
@@ -71,7 +139,6 @@ def run_adtof_on_drums(
 
     try:
         import adtof_pytorch as adtof
-        import torch
     except Exception as exc:
         logger.warning("ADTOF-pytorch unavailable, using DSP fallback (%s)", exc)
         return None
@@ -79,6 +146,16 @@ def run_adtof_on_drums(
     thresh_map = dict(DEFAULT_THRESHOLDS)
     if thresholds:
         thresh_map.update(thresholds)
+
+    act = _load_cached_act(drums_path) if use_cache else None
+    if act is not None:
+        return AdtofOutput(peaks=_pick_peaks(adtof, act, thresh_map), act=act)
+
+    try:
+        import torch
+    except Exception as exc:
+        logger.warning("PyTorch unavailable for ADTOF, using DSP fallback (%s)", exc)
+        return None
 
     # Apple Silicon CPU runs sequential GRU ~2.5x faster than MPS and avoids MPS cache pressure.
     if device == "auto":
@@ -90,7 +167,6 @@ def run_adtof_on_drums(
     else:
         run_device = device
 
-    fps = 100
     model = None
     x = None
     try:
@@ -108,23 +184,11 @@ def run_adtof_on_drums(
         x = x.to(run_device)
 
         with torch.no_grad():
-            pred = model(x).detach().cpu().numpy()  # [1, T, 5]
+            act = model(x).detach().cpu().numpy()[0].astype(np.float32)  # [T, 5]
 
-        thresh_vec = [float(thresh_map[name]) for name in ADTOF_CLASS_ORDER]
-        picker = adtof.PeakPicker(thresholds=thresh_vec, fps=fps)
-        picked_dict = picker.pick(pred, labels=adtof.LABELS_5, label_offset=0)[0]
-
-        activations = pred[0]  # [T, 5]
-        out: dict[str, list[tuple[float, float]]] = {}
-        for col_idx, (class_name, midi_code) in enumerate(zip(ADTOF_CLASS_ORDER, adtof.LABELS_5)):
-            raw_times = picked_dict.get(int(midi_code), [])
-            out[class_name] = _dedup_peaks_by_wait(
-                raw_times,
-                activations[:, col_idx],
-                fps=fps,
-                min_wait_sec=MIN_WAIT_SEC[class_name],
-            )
-        return out
+        if use_cache:
+            _save_cached_act(drums_path, act)
+        return AdtofOutput(peaks=_pick_peaks(adtof, act, thresh_map), act=act)
     except Exception as exc:
         logger.warning("ADTOF inference failed, falling back to DSP (%s)", exc, exc_info=True)
         return None
@@ -132,8 +196,6 @@ def run_adtof_on_drums(
         del x, model
         gc.collect()
         try:
-            import torch
-
             if torch.backends.mps.is_available():
                 torch.mps.empty_cache()
         except Exception:

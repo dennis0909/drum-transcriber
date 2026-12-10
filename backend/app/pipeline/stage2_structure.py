@@ -33,6 +33,33 @@ def _load_mono_22k(path: Path) -> tuple[np.ndarray, int]:
     return y.astype(np.float32), sr
 
 
+BEAT_THIS_FPS = 50
+DYNAMIC_LEVELS: tuple[str, ...] = ("p", "mp", "mf", "f", "ff", "fff")
+
+
+def _refine_peak_times(times: np.ndarray, logits: np.ndarray, fps: int = BEAT_THIS_FPS) -> np.ndarray:
+    """Sub-frame beat times by parabolic interpolation of the frame logits around each picked peak."""
+    out = np.asarray(times, dtype=np.float64).copy()
+    for i, t in enumerate(out):
+        k = int(round(t * fps))
+        if not 1 <= k < len(logits) - 1:
+            continue
+        y0, y1, y2 = float(logits[k - 1]), float(logits[k]), float(logits[k + 1])
+        denom = y0 - 2.0 * y1 + y2
+        if denom < -1e-6:
+            out[i] = (k + float(np.clip(0.5 * (y0 - y2) / denom, -0.5, 0.5))) / fps
+    return out
+
+
+def _snap_to_nearest(points: np.ndarray, targets: np.ndarray) -> np.ndarray:
+    if len(points) == 0 or len(targets) == 0:
+        return np.asarray(points, dtype=np.float64)
+    idx = np.clip(np.searchsorted(targets, points), 1, len(targets) - 1)
+    left, right = targets[idx - 1], targets[idx]
+    snapped = np.where(np.abs(points - left) <= np.abs(right - points), left, right)
+    return np.unique(snapped)
+
+
 def _estimate_snare_backbeat_period(snare_path: Path, beats: np.ndarray) -> Optional[float]:
     """Estimate median inter-snare-hit interval (sec) in active regions."""
     if len(beats) < 8:
@@ -827,6 +854,74 @@ def _segment_song_structure(
     return sections
 
 
+def _smooth_bar_dynamics(bar_frames: list[dict], sections: list[SectionInfo]) -> None:
+    """Median-smooth per-bar dynamics inside each section so marks follow the music, not bar-to-bar RMS noise."""
+    for sec in sections:
+        idxs = [
+            i
+            for i, b in enumerate(bar_frames)
+            if sec.start_bar <= b["bar"] <= sec.end_bar and not b["is_tacet"] and not b.get("has_cymbal_roll")
+        ]
+        if len(idxs) >= 3:
+            levels = np.array([DYNAMIC_LEVELS.index(bar_frames[i]["dynamics"]) for i in idxs])
+            smoothed = scipy.ndimage.median_filter(levels, size=5, mode="nearest")
+            for i, lv in zip(idxs, smoothed):
+                bar_frames[i]["dynamics"] = DYNAMIC_LEVELS[int(lv)]
+        sec_bars = [b for b in bar_frames if sec.start_bar <= b["bar"] <= sec.end_bar]
+        if sec_bars:
+            d0, d1 = sec_bars[0]["dynamics"], sec_bars[-1]["dynamics"]
+            sec.dynamics = d0 if d0 == d1 else f"{d0} → {d1}"
+
+
+def _track_beats(audio_path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """BeatThis frame logits -> minimal peak picking -> sub-frame parabolic refinement."""
+    from beat_this.inference import Audio2Frames
+    from beat_this.model.postprocessor import Postprocessor
+    from beat_this.preprocessing import load_audio
+
+    signal, sr = load_audio(str(audio_path))
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    try:
+        frames = Audio2Frames(checkpoint_path="final0", device=device)
+        beat_logits, downbeat_logits = frames(signal, sr)
+    except Exception as exc:
+        logger.warning("BeatThis MPS inference fell back to CPU (%s)", exc)
+        _release_mps()
+        frames = Audio2Frames(checkpoint_path="final0", device="cpu")
+        beat_logits, downbeat_logits = frames(signal, sr)
+
+    beats, downbeats = Postprocessor(type="minimal", fps=BEAT_THIS_FPS)(beat_logits, downbeat_logits)
+    logits_np = beat_logits.float().cpu().numpy()
+    del frames, beat_logits, downbeat_logits
+    _release_mps()
+
+    refined = _refine_peak_times(np.asarray(beats, dtype=np.float64), logits_np)
+    return refined, _snap_to_nearest(np.asarray(downbeats, dtype=np.float64), refined)
+
+
+def build_beat_points(bar_frames: list[dict]) -> list[BeatPoint]:
+    return [
+        BeatPoint(
+            bar=b["bar"],
+            beat=beat_idx,
+            time_sec=round(float(t), 4),
+            is_downbeat=(beat_idx == 1),
+            local_bpm=b["local_bpm"],
+        )
+        for b in bar_frames
+        for beat_idx, t in enumerate(b["beat_times"], start=1)
+    ]
+
+
+def sync_section_times(sections: list[SectionInfo], bar_frames: list[dict]) -> None:
+    """Re-derive section boundaries after the bar grid moved (Stage 3 phase alignment)."""
+    by_bar = {b["bar"]: b for b in bar_frames}
+    for sec in sections:
+        if sec.start_bar in by_bar and sec.end_bar in by_bar:
+            sec.start_sec = round(max(0.0, by_bar[sec.start_bar]["start_sec"]), 3)
+            sec.end_sec = round(by_bar[sec.end_bar]["end_sec"], 3)
+
+
 def analyze_structure(
     audio_path: Path,
     stems: dict[str, Path],
@@ -835,29 +930,13 @@ def analyze_structure(
     progress_cb: Optional[Callable[[str, float], None]] = None,
 ) -> tuple[ScoreMeta, list[BeatPoint], list[SectionInfo], list[dict]]:
     """Run BeatThis beat/downbeat tracking, BPM curve, Half-Time detection & structural segmentation."""
-    from beat_this.inference import File2Beats
-
     audio_path = Path(audio_path)
     duration_sec = float(librosa.get_duration(path=str(audio_path)))
 
     if progress_cb:
         progress_cb("Stage 2: 正在追蹤全曲節拍與第 1 拍 (BeatThis)...", 0.15)
 
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
-    try:
-        tracker = File2Beats(checkpoint_path="final0", device=device, dbn=False)
-        beats, downbeats = tracker(str(audio_path))
-    except Exception as exc:
-        logger.warning("BeatThis MPS inference fell back to CPU (%s)", exc)
-        _release_mps()
-        tracker = File2Beats(checkpoint_path="final0", device="cpu", dbn=False)
-        beats, downbeats = tracker(str(audio_path))
-
-    del tracker
-    _release_mps()
-
-    beats = np.asarray(beats, dtype=np.float64)
-    downbeats = np.asarray(downbeats, dtype=np.float64)
+    beats, downbeats = _track_beats(audio_path)
 
     if progress_cb:
         progress_cb("Stage 2: 正在校正拍速與重建完整小節網格...", 0.5)
@@ -871,20 +950,9 @@ def analyze_structure(
 
     _compute_bar_activity_and_feel(bar_frames, stems, beats_per_bar)
     sections = _segment_song_structure(audio_path, bar_frames)
+    _smooth_bar_dynamics(bar_frames, sections)
 
-    # Flatten BeatPoint list
-    beat_points: list[BeatPoint] = []
-    for b in bar_frames:
-        for beat_idx, t in enumerate(b["beat_times"], start=1):
-            beat_points.append(
-                BeatPoint(
-                    bar=b["bar"],
-                    beat=beat_idx,
-                    time_sec=round(float(t), 4),
-                    is_downbeat=(beat_idx == 1),
-                    local_bpm=b["local_bpm"],
-                )
-            )
+    beat_points = build_beat_points(bar_frames)
 
     bpms = [b["local_bpm"] for b in bar_frames]
     active_bpms = [b["local_bpm"] for b in bar_frames if not b["is_tacet"]] or bpms

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import shutil
@@ -11,7 +12,7 @@ from typing import Callable, Optional
 
 from app.models.score import ScoreDocument
 from app.pipeline.stage1_separate import CANONICAL_STEMS, separate_audio
-from app.pipeline.stage2_structure import analyze_structure
+from app.pipeline.stage2_structure import analyze_structure, build_beat_points, sync_section_times
 from app.pipeline.stage3_transcribe import transcribe_drums
 from app.pipeline.stage4_audio import export_audio_and_midi, normalize_drum_kit
 from app.pipeline.stage5_pdf import export_pdf
@@ -23,6 +24,17 @@ DATA_PROJECTS_DIR = PROJECT_ROOT / "data" / "projects"
 MODEL_CACHE_DIR = PROJECT_ROOT / "model_cache"
 
 ProgressCallback = Callable[[int, str, float], None]
+
+# Sources whose changes alter transcription output; stems (Stage 1) are cached inputs, Stages 4-5 are renders.
+PIPELINE_REV_SOURCES = ("stage2_structure.py", "stage3_transcribe.py", "adtof_adapter.py")
+
+
+def pipeline_revision() -> str:
+    """Short content hash of the Stage 2-3 sources, stored in score meta to detect stale transcriptions."""
+    digest = hashlib.sha1()
+    for name in PIPELINE_REV_SOURCES:
+        digest.update((Path(__file__).parent / name).read_bytes())
+    return digest.hexdigest()[:12]
 
 
 def _slugify_project_id(raw: str) -> str:
@@ -47,6 +59,7 @@ def run_full_pipeline(
     projects_root: Path = DATA_PROJECTS_DIR,
     model_cache_dir: Path = MODEL_CACHE_DIR,
     progress_cb: Optional[ProgressCallback] = None,
+    drum_kit: Optional[str] = None,
 ) -> tuple[Path, ScoreDocument]:
     """Execute full 5-stage drum transcription pipeline and persist project artifacts."""
     audio_path = Path(audio_path).expanduser().resolve()
@@ -99,6 +112,13 @@ def run_full_pipeline(
         progress_cb=_emit(3),
         models_used_out=meta.models_used,
     )
+    # Stage 3 phase-aligns bar_frames onto the drum attacks in place; re-derive what Stage 2 built from them.
+    beat_points = build_beat_points(bar_frames)
+    sync_section_times(sections, bar_frames)
+
+    meta.models_used["pipeline_rev"] = pipeline_revision()
+    if drum_kit:
+        meta.drum_kit = normalize_drum_kit(drum_kit)
 
     score = ScoreDocument(
         meta=meta,

@@ -11,12 +11,15 @@ import pytest
 import soundfile as sf
 
 from app.models.score import ScoreDocument
+from app.pipeline.diagnostics import act_at, load_activations, strong_disagreements, unevidenced_events, unison_offset_ms
+from app.pipeline.orchestrator import pipeline_revision
 from app.pipeline.stage1_separate import CANONICAL_STEMS
 
 PROJECT_DIR = Path(__file__).resolve().parents[2] / "data" / "projects" / "xiangyang-sen"
 PROJECT_LINK_DIR = Path(__file__).resolve().parents[2] / "data" / "projects" / "link-song"
 PROJECT_CRAZY_LOVER_DIR = Path(__file__).resolve().parents[2] / "data" / "projects" / "link-song-fe01a4"
 PROJECT_SICK_LOVE_DIR = Path(__file__).resolve().parents[2] / "data" / "projects" / "link-song-b6bbf3"
+BENCHMARK_DIRS = (PROJECT_DIR, PROJECT_LINK_DIR, PROJECT_CRAZY_LOVER_DIR, PROJECT_SICK_LOVE_DIR)
 
 
 def _bar_tom_count(bar) -> int:
@@ -120,7 +123,11 @@ def test_crash_and_crash_roll_detected(score: ScoreDocument) -> None:
 
     # Bar 9 entry crash, climax Crash Wash (170.5-179.0s), B62 Beat-1 cymbal, and Bar 65 finale
     assert _count_voice(_bars_overlapping(score, 23.5, 25.0), "CR") >= 1, "Missing Bar 9 entry Crash"
-    assert _count_voice(_bars_overlapping(score, 170.5, 179.0), "CR") >= 4, "Missing climax Crash Wash"
+    # The climax (B62-B64) is a loud open hi-hat wash, not a crash wash: ADTOF hears HH (CY < 0.1) and the
+    # crash stem sits ~16 dB below this song's real crashes there. Only the section-entry crash is real.
+    climax = _bars_overlapping(score, 170.5, 179.0)
+    assert _count_voice(climax, "CR") >= 1, "Missing climax entry Crash"
+    assert _count_voice(climax, "HO") >= 20, "Missing climax open hi-hat wash"
     assert _count_voice(_bars_overlapping(score, 179.0, 182.5), "CR") >= 1, "Missing Bar 65 finale Crash"
     b62 = score.bars[61]
     assert any(
@@ -268,10 +275,22 @@ def test_link_beat1_and_chorus_wash_recovery(score_link: ScoreDocument) -> None:
     b178 = score_link.bars[177]
     assert any(e.v == "BD" for e in b178.grid_16[0]), f"Missing Beat-1 Kick at Bar 178: {b178.grid_16[0]}"
 
-    # Chorus B66-B73 & Verse B40-B43 steady 4/4 quarter-beat cymbal keeping (no missing 134/123 holes)
+    # Chorus B66-B73 & Verse B40-B43: quarter cymbals follow the strikes ADTOF hears. In the chorus beat 3
+    # is usually silent (HH/CY < 0.07 under the ringing beat-1 crash), so pattern recovery must not fill it.
+    act = load_activations(PROJECT_LINK_DIR)
+    if act is None:
+        pytest.skip("ADTOF activation cache missing for link-song")
+    missed, invented = [], []
     for b in list(score_link.bars[65:73]) + list(score_link.bars[39:43]):
-        q_hits = sum(1 for s in (0, 4, 8, 12) if any(e.v in cym_voices for e in b.grid_16[s]))
-        assert q_hits == 4, f"Bar {b.bar} dropped quarter-beat cymbals (q_hits={q_hits})"
+        for s in (0, 4, 8, 12):
+            heard = max(act_at(act, b.beat_times[s // 4], 3), act_at(act, b.beat_times[s // 4], 4))
+            has_cym = any(e.v in cym_voices for e in b.grid_16[s])
+            if heard >= 0.3 and not has_cym:
+                missed.append((b.bar, s, round(heard, 2)))
+            if heard < 0.06 and has_cym:
+                invented.append((b.bar, s, round(heard, 2)))
+    assert not missed, f"Quarter cymbals ADTOF hears but the score dropped: {missed}"
+    assert len(invented) <= 1, f"Quarter cymbals with no strike evidence: {invented}"
 
     chorus_odd_cym = sum(
         1
@@ -417,14 +436,22 @@ def test_cymbal_ostinato_consistency_and_no_impossible_collisions(
         )
         if _bar_tom_count(b) < 2
     ]
-    full_q4 = sum(
-        1
-        for b in steady_link_bars
-        if sum(1 for s in (0, 4, 8, 12) if any(e.v in cym_voices for e in b.grid_16[s])) == 4
-    )
-    assert full_q4 / len(steady_link_bars) >= 0.90, (
-        f"Link-song steady groove Q4 ratio too low: {full_q4}/{len(steady_link_bars)}"
-    )
+    link_act = load_activations(PROJECT_LINK_DIR)
+    if link_act is not None:
+        heard_q = [
+            (b.bar, s)
+            for b in steady_link_bars
+            for s in (0, 4, 8, 12)
+            if max(act_at(link_act, b.beat_times[s // 4], 3), act_at(link_act, b.beat_times[s // 4], 4)) >= 0.3
+        ]
+        kept_q = [
+            (bn, s)
+            for bn, s in heard_q
+            if any(e.v in cym_voices for e in score_link.bars[bn - 1].grid_16[s])
+        ]
+        assert len(kept_q) >= 0.95 * len(heard_q), (
+            f"Link-song steady groove keeps too few heard quarter cymbals: {len(kept_q)}/{len(heard_q)}"
+        )
 
     total_link_odd_cym = sum(
         1
@@ -508,3 +535,67 @@ def test_sick_love_song_constant_bpm_and_outro_alignment(score_sick_love: ScoreD
         assert p.stat().st_size > 1024, f"Export {p} unexpectedly tiny"
     mid = mido.MidiFile(str(mid_path))
     assert abs(mid.length - score_sick_love.meta.duration_sec) <= 1.5
+
+
+def _load_benchmark(project_dir: Path) -> ScoreDocument:
+    score_path = project_dir / "score.json"
+    if not score_path.exists():
+        pytest.skip(f"Benchmark output {score_path} not generated yet.")
+    return ScoreDocument.model_validate_json(score_path.read_text(encoding="utf-8"))
+
+
+def test_benchmarks_match_current_pipeline_revision() -> None:
+    rev = pipeline_revision()
+    stale = [
+        p.name
+        for p in BENCHMARK_DIRS
+        if _load_benchmark(p).meta.models_used.get("pipeline_rev") != rev
+    ]
+    assert not stale, f"Stale benchmark transcriptions {stale}: run `python -m tools.regen_benchmarks` (rev {rev})"
+
+
+def test_drum_families_agree_with_adtof() -> None:
+    for project_dir in BENCHMARK_DIRS:
+        sc = _load_benchmark(project_dir)
+        act = load_activations(project_dir)
+        if act is None:
+            continue
+        dis = strong_disagreements(sc, act)
+        # Toms that separation routed into the snare stem must not stay written as snare.
+        snare_as_tom = sum(n for k, n in dis.items() if k.split("->")[0] in ("SD", "SR", "SG") and k.endswith("TT"))
+        assert snare_as_tom <= 3, f"{project_dir.name}: snare hits ADTOF hears as toms: {dict(dis)}"
+        assert dis.get("CR->HH", 0) <= 10, f"{project_dir.name}: crashes ADTOF hears as hi-hat: {dict(dis)}"
+        ghosts = unevidenced_events(sc, act, frozenset({"SG"}), (1,), 0.08)
+        assert not ghosts, f"{project_dir.name}: ghost notes without snare evidence (bleed): {ghosts[:8]}"
+
+
+def test_kick_onsets_align_with_unison_hits() -> None:
+    # Hits struck together (kick + hi-hat/crash/snare in one 16th slot) must share a timestamp; the kick used
+    # to be aligned on its 35-180 Hz body and landed 12-22 ms late.
+    for project_dir in BENCHMARK_DIRS:
+        offset = unison_offset_ms(_load_benchmark(project_dir))
+        assert offset is not None and abs(offset) <= 5.0, f"{project_dir.name}: unison offset {offset} ms"
+
+
+def test_crazy_lover_disco_hihat_pedal_closes(score_crazy_lover: ScoreDocument) -> None:
+    # Disco chorus: open hi-hat on the '&', closed by the foot on the beat. ADTOF hears the chick as HH, so
+    # on-beat positions where it does should carry HF instead of being dropped as "tail bleed".
+    act = load_activations(PROJECT_CRAZY_LOVER_DIR)
+    if act is None:
+        pytest.skip("ADTOF activation cache missing for link-song-fe01a4")
+    disco_bar_nums = (
+        list(range(24, 30))
+        + list(range(60, 67))
+        + list(range(68, 75))
+        + list(range(76, 81))
+        + list(range(96, 103))
+        + list(range(104, 110))
+    )
+    heard = covered = 0
+    for bn in disco_bar_nums:
+        b = score_crazy_lover.bars[bn - 1]
+        for s in (0, 4, 8, 12):
+            if act_at(act, b.beat_times[s // 4], 3) >= 0.25:
+                heard += 1
+                covered += int(any(e.v in ("HF", "HH", "HO") for e in b.grid_16[s]))
+    assert heard >= 20 and covered >= 0.8 * heard, f"Disco on-beat hi-hat closes: {covered}/{heard} covered"

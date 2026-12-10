@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -21,7 +22,7 @@ from pydantic import BaseModel
 
 from app.api.job_manager import get_projects_root
 from app.api.library_store import load_library_state, remove_song_from_library
-from app.models.score import ScoreDocument
+from app.models.score import BarData, ScoreDocument
 from app.pipeline.orchestrator import _find_source_audio, re_export_project, re_synth_project
 from app.pipeline.stage4_audio import is_valid_drum_kit, list_drum_kits
 from app.pipeline.stage5_pdf import render_score_systems_payload
@@ -64,6 +65,46 @@ def _safe_project_dir(song_id: str, require_score: bool = True) -> Path:
 def _load_score(project_dir: Path) -> ScoreDocument:
     score_path = project_dir / "score.json"
     return ScoreDocument.model_validate_json(score_path.read_text(encoding="utf-8"))
+
+
+def _bar_voices(bar: BarData) -> dict:
+    return {
+        "is_tacet": bar.is_tacet,
+        "grid_16": [[e.v for e in slot] for slot in bar.grid_16],
+        "tuplets": [
+            {"beat": tg.beat, "division": tg.division, "hits": [[e.v for e in slot] for slot in tg.hits]}
+            for tg in bar.tuplets
+        ],
+    }
+
+
+def _log_corrections(project_dir: Path, old: ScoreDocument, new: ScoreDocument) -> int:
+    """Append user-edited bars (before/after voices) to corrections.jsonl as ground truth for evaluation."""
+    old_by_bar = {b.bar: b for b in old.bars}
+    rows = []
+    for bar in new.bars:
+        prev = old_by_bar.get(bar.bar)
+        if prev is None:
+            continue
+        before, after = _bar_voices(prev), _bar_voices(bar)
+        if before != after:
+            rows.append(
+                {
+                    "ts": round(time.time(), 3),
+                    "bar": bar.bar,
+                    "start_sec": bar.start_sec,
+                    "end_sec": bar.end_sec,
+                    "beat_times": bar.beat_times,
+                    "pipeline_rev": new.meta.models_used.get("pipeline_rev"),
+                    "before": before,
+                    "after": after,
+                }
+            )
+    if rows:
+        with (project_dir / "corrections.jsonl").open("a", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return len(rows)
 
 
 @router.get("", response_model=list[SongSummary])
@@ -130,6 +171,7 @@ async def update_song_score(
 ) -> ScoreDocument:
     project_dir = _safe_project_dir(song_id)
     score_path = project_dir / "score.json"
+    _log_corrections(project_dir, _load_score(project_dir), score)
     score_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")
     if reexport:
         updated = await run_in_threadpool(re_export_project, project_dir)

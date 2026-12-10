@@ -22,12 +22,24 @@ from app.models.score import (
     TupletGroup,
     VoiceCode,
 )
-from app.pipeline.adtof_adapter import run_adtof_on_drums
+from app.pipeline.adtof_adapter import ADTOF_FPS, run_adtof_on_drums
 
 logger = logging.getLogger(__name__)
 
 SR_ANALYSIS = 44100
 HOP_ONSET = 128  # ~2.90 ms at 44100 Hz
+
+# Minimum ADTOF frame activation (sub-threshold) a stem-only rescue must show for its own family.
+RESCUE_MIN_ACT: dict[str, float] = {"BD": 0.06, "SG": 0.08, "TT": 0.10, "CYM": 0.06}
+# Stem routing errors: MDX23C sometimes puts rack toms in the snare stem; ADTOF decides the family.
+TOM_REROUTE_MIN_TT = 0.40
+TOM_REROUTE_TT_OVER_SD = 1.5
+TOM_REROUTE_MAX_SD = 0.45
+# Below this SD activation ADTOF rules out a snare; between it and MAX_SD the stem must also lack wire noise.
+TOM_REROUTE_CLEAR_SD = 0.20
+TOM_REROUTE_WIRE_MARGIN_DB = 4.0
+CRASH_PROMOTE_MIN_CY = 0.12
+HF_CLOSE_MIN_HH = 0.25
 
 UPPER_CYMBAL_VOICES: frozenset[str] = frozenset({"CR2", "CR", "RC", "HH", "HO", "RD", "RB"})
 
@@ -99,6 +111,66 @@ def _window_peak(y: np.ndarray, sr: int, t: float, pre_ms: float, post_ms: float
     return float(np.max(np.abs(y[i0:i1])))
 
 
+class _Evidence:
+    """Max ADTOF frame activation per family (BD/SD/TT/HH/CY) around a timestamp.
+
+    Without activations (DSP fallback) every query returns 1.0 so evidence gates pass through.
+    """
+
+    _COL = {"BD": 0, "SD": 1, "TT": 2, "HH": 3, "CY": 4}
+
+    def __init__(self, act: Optional[np.ndarray], fps: int = ADTOF_FPS) -> None:
+        self.act = act
+        self.fps = fps
+
+    @property
+    def available(self) -> bool:
+        return self.act is not None
+
+    def at(self, t: float, fam: str, win: float = 0.03) -> float:
+        if self.act is None:
+            return 1.0
+        i0 = max(0, int(round((t - win) * self.fps)))
+        i1 = min(len(self.act), int(round((t + win) * self.fps)) + 1)
+        if i1 <= i0:
+            return 0.0
+        return float(np.max(self.act[i0:i1, self._COL[fam]]))
+
+    def cym(self, t: float, win: float = 0.03) -> float:
+        return max(self.at(t, "HH", win), self.at(t, "CY", win))
+
+    def peak_time(self, t: float, fam: str, win: float = 0.03) -> float:
+        if self.act is None:
+            return t
+        i0 = max(0, int(round((t - win) * self.fps)))
+        i1 = min(len(self.act), int(round((t + win) * self.fps)) + 1)
+        if i1 <= i0:
+            return t
+        return float((i0 + int(np.argmax(self.act[i0:i1, self._COL[fam]]))) / self.fps)
+
+    def tom_rerouted(self, t: float) -> bool:
+        """True when ADTOF hears a tom, not a snare, at a hit found in the snare stem."""
+        if self.act is None:
+            return False
+        a_sd = self.at(t, "SD")
+        a_tt = self.at(t, "TT")
+        return a_tt >= TOM_REROUTE_MIN_TT and a_tt >= TOM_REROUTE_TT_OVER_SD * a_sd and a_sd < TOM_REROUTE_MAX_SD
+
+
+def _cym_attack_db(y_cym_f: np.ndarray, sr: int, t: float) -> float:
+    """Fresh-strike rise (dB) of the high-passed cymbal mix: best 10ms RMS after t vs quietest before."""
+    step = max(1, int(0.010 * sr))
+
+    def _rms_at(start: float) -> float:
+        i0 = max(0, int(start * sr))
+        seg = y_cym_f[i0 : i0 + step]
+        return float(np.sqrt(np.mean(seg ** 2))) if len(seg) else 0.0
+
+    att = max(_rms_at(t + k / 1000.0) for k in range(-15, 25, 2))
+    pre = min(_rms_at(t + k / 1000.0) for k in range(-60, -15, 5))
+    return float(20.0 * np.log10(max(att, 1e-9) / max(pre, 1e-9)))
+
+
 def _align_to_stem_attack(
     y_filt: np.ndarray,
     sr: int,
@@ -145,6 +217,14 @@ def _align_to_stem_attack(
         edge_idx = min_idx
 
     return float((i0 + edge_idx) / sr)
+
+
+def _align_kick_onset(y_click: np.ndarray, y_body: np.ndarray, sr: int, t: float) -> float:
+    """Align a kick on its 1.5-8 kHz beater click; the 35-180 Hz body peaks 15-20 ms after impact."""
+    click_pk = _window_peak(y_click, sr, t, 30.0, 20.0)
+    if click_pk > 1e-4 and click_pk >= 0.02 * _window_peak(y_body, sr, t, 30.0, 20.0):
+        return _align_to_stem_attack(y_click, sr, t, pre_ms=30.0, post_ms=20.0)
+    return _align_to_stem_attack(y_body, sr, t, pre_ms=6.0, post_ms=28.0)
 
 
 def _valley_rms(
@@ -907,7 +987,12 @@ def _quantize_bars(
         has_cr2 = any(e.v == "CR2" for e in all_bar_events)
 
         real_tuplets = [t for t in tuplets if t.division in (3, 6)]
-        has_32nd = any(t.division == 8 for t in tuplets)
+        # A lone 32nd kick double is a groove figure, not a fill worth a cue.
+        has_32nd_fill = any(
+            t.division == 8
+            and sum(1 for sl in t.hits if any(e.v in ("SD", "SR", "SG", "T1", "T2", "FT") for e in sl)) >= 2
+            for t in tuplets
+        )
 
         review_reasons: list[str] = []
         if tom_count >= 3:
@@ -928,7 +1013,7 @@ def _quantize_bars(
             cues.append("六連音過門" if any(t.division == 6 for t in real_tuplets) else "三連音過門")
         elif tom_count >= 3:
             cues.append("桶鼓過門")
-        elif has_32nd:
+        elif has_32nd_fill:
             cues.append("32分音符過門")
         cue = " · ".join(cues)
 
@@ -1053,12 +1138,14 @@ def _compute_cymbal_reference(
 def _fuse_kick_hits(
     audio: dict[str, np.ndarray],
     y_kick_f: np.ndarray,
+    y_kick_click: np.ndarray,
     y_kick_sub: np.ndarray,
     y_kick_mid: np.ndarray,
     raw_kick: list[tuple[float, float, float]],
     adtof_kicks: Optional[list[tuple[float, float]]],
     snare_times: list[float],
     active_intervals: list[tuple[float, float]],
+    ev: _Evidence,
     sr: int,
 ) -> tuple[list[RawHit], list[float]]:
     """Fuse ADTOF Kick + Kick stem verification, rescue loud misses, and suppress decay ripples."""
@@ -1066,14 +1153,13 @@ def _fuse_kick_hits(
     cands: list[tuple[float, float, float, float]] = []
 
     if adtof_kicks is not None:
-        # Store (t, pk, rw, conf, is_strong_adtof) temporarily in tuple? Encode adtof priority cleanly.
         adtof_times_raw: list[float] = []
         raw_cands: list[tuple[float, float, float, float, bool]] = []
         min_pk = max(0.012, 0.10 * kick_p95)
         for t, prob in adtof_kicks:
             if not _in_active_intervals(t, active_intervals):
                 continue
-            t_al = _align_to_stem_attack(y_kick_f, sr, t, pre_ms=6.0, post_ms=28.0)
+            t_al = _align_kick_onset(y_kick_click, y_kick_f, sr, t)
             pk = _window_peak(audio["kick"], sr, t_al, 6.0, 32.0)
             rw = _window_rms(audio["kick"], sr, t_al, 5.0, 28.0)
             if pk < min_pk:
@@ -1083,6 +1169,8 @@ def _fuse_kick_hits(
 
         adtof_times_sorted = sorted(adtof_times_raw)
         for t, pk, rw in raw_kick:
+            if ev.at(t, "BD") < RESCUE_MIN_ACT["BD"]:
+                continue
             if pk >= 0.28 * kick_p95 and not _has_concurrent_hit(t, adtof_times_sorted, 0.045):
                 k_pre = _window_rms(y_kick_f, sr, t - 0.022, 12.0, 12.0)
                 k_att = _window_rms(y_kick_f, sr, t + 0.015, 15.0, 18.0)
@@ -1128,9 +1216,13 @@ def _fuse_snare_hits(
     raw_snare: list[tuple[float, float, float]],
     adtof_snares: Optional[list[tuple[float, float]]],
     active_intervals: list[tuple[float, float]],
+    ev: _Evidence,
     sr: int,
-) -> tuple[list[RawHit], list[float]]:
-    """Fuse ADTOF Snare + Snare stem verification, classify SR/SD/SG, and suppress ripples."""
+) -> tuple[list[RawHit], list[float], list[tuple[float, float, float]]]:
+    """Fuse ADTOF Snare + Snare stem verification, classify SR/SD/SG, and suppress ripples.
+
+    Snare-stem hits that ADTOF hears as toms are returned separately as (t, pk, rw) tom candidates.
+    """
     snare_p95 = max(_active_peak_p95(audio["snare"], sr, active_intervals), 0.02)
     cands: list[tuple[float, float, float, float]] = []
 
@@ -1160,6 +1252,31 @@ def _fuse_snare_hits(
             cands.append((t, pk, rw, 0.92))
 
     clean = _suppress_decay_echoes(cands, y_snare_f, sr, "snare")
+    tom_like: list[tuple[float, float, float]] = []
+    if ev.available:
+        # Toms also buzz the snare wires, so wire noise only overrules ADTOF in the ambiguous SD range.
+        y_wire = _bandpass(audio["snare"], sr, 1500.0, 10000.0)
+        y_body = _bandpass(audio["snare"], sr, 100.0, 600.0)
+
+        def _wire_db(ts: float) -> float:
+            return float(
+                20.0 * np.log10(
+                    max(_window_rms(y_wire, sr, ts, 0.0, 60.0), 1e-9) / max(_window_rms(y_body, sr, ts, 0.0, 60.0), 1e-9)
+                )
+            )
+
+        confident = [_wire_db(t) for t, _, _, _ in clean if ev.at(t, "SD") >= 0.6]
+        wire_ref = float(np.median(confident)) if len(confident) >= 8 else None
+        for t, pk, rw, _ in clean:
+            if not ev.tom_rerouted(t):
+                continue
+            if ev.at(t, "SD") < TOM_REROUTE_CLEAR_SD or (
+                wire_ref is not None and _wire_db(t) < wire_ref - TOM_REROUTE_WIRE_MARGIN_DB
+            ):
+                tom_like.append((t, pk, rw))
+    if tom_like:
+        rerouted = {t for t, _, _ in tom_like}
+        clean = [c for c in clean if c[0] not in rerouted]
     snare_peaks = [p for _, p, _, _ in clean]
     snare_med = float(np.median(snare_peaks)) if snare_peaks else 0.05
     snare_p90 = float(np.percentile(snare_peaks, 90)) if snare_peaks else snare_p95
@@ -1180,6 +1297,9 @@ def _fuse_snare_hits(
             voice: VoiceCode = "SR"
             conf = max(0.90, base_conf)
         elif pk < 0.42 * snare_med:
+            # A quiet stem onset that ADTOF does not hear as a snare is bleed, not a ghost note.
+            if ev.at(t, "SD") < RESCUE_MIN_ACT["SG"]:
+                continue
             voice = "SG"
             conf = 0.78
         else:
@@ -1189,20 +1309,26 @@ def _fuse_snare_hits(
         vel = _scale_velocity(pk, snare_p90, 38 if voice == "SG" else 74, 127)
         hits.append(RawHit("snare", voice, t, pk, rw, vel, confidence=round(conf, 3)))
 
-    return hits, [h.time_sec for h in hits]
+    return hits, [h.time_sec for h in hits], tom_like
 
 
 def _fuse_tom_hits(
     audio: dict[str, np.ndarray],
     y_toms_f: np.ndarray,
+    y_snare_f: np.ndarray,
     raw_toms: list[tuple[float, float, float]],
     adtof_toms: Optional[list[tuple[float, float]]],
     kick_times: list[float],
     snare_times: list[float],
     active_intervals: list[tuple[float, float]],
+    snare_tom_like: list[tuple[float, float, float]],
+    ev: _Evidence,
     sr: int,
 ) -> list[RawHit]:
-    """Fuse ADTOF Toms with Tom stem verification, bleed gates, echo pruning, and F0 clustering."""
+    """Fuse ADTOF Toms with Tom stem verification, bleed gates, echo pruning, and F0 clustering.
+
+    ``snare_tom_like`` are toms that separation routed into the snare stem (ADTOF hears TT, not SD).
+    """
     raw_tom_p95 = float(np.percentile([p for _, p, _ in raw_toms], 95)) if raw_toms else 0.0
     tom_p95 = max(_active_peak_p95(audio["toms"], sr, active_intervals), raw_tom_p95, 0.05)
     tom_floor = max(0.035, 0.16 * tom_p95)
@@ -1267,6 +1393,16 @@ def _fuse_tom_hits(
                 in_roll=in_roll,
             )
             if res is None:
+                # Empty toms stem but a confident non-snare tom: separation put it in the snare stem.
+                if (
+                    prob >= 0.5
+                    and ev.at(t, "SD") < TOM_REROUTE_CLEAR_SD
+                    and not _has_concurrent_hit(t, snare_times, 0.03)
+                ):
+                    t_sn = _align_to_stem_attack(y_snare_f, sr, t, pre_ms=8.0, post_ms=26.0)
+                    pk_sn = _window_peak(audio["snare"], sr, t_sn, 5.0, 25.0)
+                    if pk_sn >= tom_floor:
+                        snare_tom_like = snare_tom_like + [(t_sn, pk_sn, _window_rms(audio["snare"], sr, t_sn, 5.0, 28.0))]
                 continue
             pk, rw = res
             adtof_times.append(t_al)
@@ -1276,6 +1412,8 @@ def _fuse_tom_hits(
     for t, pk, rw in raw_toms:
         dedup_tol = 0.036 if pk >= 1.5 * tom_floor else 0.055
         if adtof_toms is not None and _has_concurrent_hit(t, adtof_times_sorted, dedup_tol):
+            continue
+        if ev.at(t, "TT") < RESCUE_MIN_ACT["TT"]:
             continue
         near_prev = [pt for pt in adtof_times_sorted if 0.0 < (t - pt) <= 0.12]
         if near_prev:
@@ -1293,9 +1431,20 @@ def _fuse_tom_hits(
             cands.append((t, res[0], res[1], 0.85))
 
     clean = _suppress_decay_echoes(cands, y_toms_f, sr, "toms")
+    from_snare_stem: set[float] = set()
+    if snare_tom_like:
+        clean_times = sorted(c[0] for c in clean)
+        for t, pk, rw in sorted(snare_tom_like):
+            if not _has_concurrent_hit(t, clean_times, 0.038):
+                clean.append((t, pk, rw, 0.82))
+                bisect.insort(clean_times, t)
+                from_snare_stem.add(t)
+        clean.sort(key=lambda c: c[0])
+    y_toms_snare = audio["toms"] + audio["snare"] if from_snare_stem else audio["toms"]
+
     surviving_toms: list[RawHit] = []
     for t, pk, rw, base_conf in clean:
-        f0_hz, f0_conf = _estimate_tom_f0(audio["toms"], sr, t)
+        f0_hz, f0_conf = _estimate_tom_f0(y_toms_snare if t in from_snare_stem else audio["toms"], sr, t)
         vel = _scale_velocity(pk, tom_p95, 72, 122)
         conf = round(0.5 * base_conf + 0.5 * (0.55 + 0.40 * f0_conf), 3)
         surviving_toms.append(RawHit("toms", "T2", t, pk, rw, vel, confidence=conf, f0_hz=f0_hz))
@@ -1359,6 +1508,7 @@ def _fuse_cymbal_hits(
     crash_p95_active: float,
     cym_ref_db: float,
     ride_floor_db: float,
+    ev: _Evidence,
     sr: int,
 ) -> list[RawHit]:
     """Fuse ADTOF HH/Cymbals with DrumSep stems for CR/CR2, RD/RB, and HH/HO/HF."""
@@ -1537,6 +1687,8 @@ def _fuse_cymbal_hits(
     for t, pk, rw in raw_crash:
         if _in_rc_interval(t) or _has_concurrent_hit(t, seen_cy_sorted, cr_dedup_tol):
             continue
+        if ev.at(t, "CY") < RESCUE_MIN_ACT["CYM"]:
+            continue
         near_prev_cy = [pt for pt in cy_and_hh_sorted if 0.0 < (t - pt) < 0.175]
         if near_prev_cy:
             cym_val = _valley_rms(y_cym_f, sr, near_prev_cy[-1], t, prev_guard_ms=16.0)
@@ -1590,6 +1742,7 @@ def _fuse_cymbal_hits(
             or _has_concurrent_hit(t, ad_hh_times_sorted, 0.050)
             or _has_concurrent_hit(t, emitted_crash_sorted, 0.050)
             or _has_concurrent_hit(t, emitted_ride_sorted, 0.050)
+            or ev.cym(t) < RESCUE_MIN_ACT["CYM"]
         ):
             continue
         bi_r = _find_bar_idx(t)
@@ -1791,6 +1944,9 @@ def _fuse_cymbal_hits(
                         )
                     )
                 )
+            # Sustain alone cannot tell a washy open hi-hat from a crash when the crash stem is weak.
+            if is_crash and ev.at(t, "CY") < CRASH_PROMOTE_MIN_CY:
+                is_crash = False
 
         if is_crash and not _has_concurrent_hit(t, emitted_crash_sorted, 0.048):
             vel = _scale_velocity(pk, hh_p90, 92, 126)
@@ -1931,11 +2087,19 @@ def _recover_wash_cymbal_beats(
     bar_is_offbeat: dict[int, bool],
     cym_ref_db: float,
     hc_p95: float,
+    ev: _Evidence,
     sr: int,
 ) -> None:
-    """Enforce offbeat groove hygiene and recover masked quarter/offbeat cymbal ostinatos."""
+    """Enforce offbeat groove hygiene and recover masked quarter/offbeat cymbal ostinatos.
+
+    A recovered cymbal still needs a trace of a strike (ADTOF HH/CY activation or a fresh rise in the
+    cymbal band): energy alone is often just the previous crash/open hi-hat still ringing.
+    """
     y_hc = audio["hh"] + audio["crash"]
     y_cym = y_hc + audio["ride"]
+
+    def _has_strike(t: float) -> bool:
+        return ev.cym(t) >= RESCUE_MIN_ACT["CYM"] or _cym_attack_db(y_cym_f, sr, t) >= 2.5
     keep_voices = ("HO", "HH", "RD", "RB", "CR")
     all_cym_voices = ("HH", "HO", "HF", "RD", "RB", "CR", "CR2", "RC")
     tom_voices = ("T1", "T2", "FT")
@@ -2027,7 +2191,7 @@ def _recover_wash_cymbal_beats(
                 t_off = _beat_offbeat_midpoint(bar, s_miss // 4)
                 pk_off = _window_peak(y_cym, sr, t_off, 16.0, 36.0)
                 rms_db = float(20.0 * np.log10(_window_rms(y_cym, sr, t_off, 16.0, 50.0) + 1e-9))
-                if pk_off >= 0.28 * max(hc_p95, 0.01) and rms_db >= cym_ref_db - 14.0:
+                if pk_off >= 0.28 * max(hc_p95, 0.01) and rms_db >= cym_ref_db - 14.0 and _has_strike(t_off):
                     off_v: VoiceCode = (
                         init_off_dom[idx]
                         or (init_off_dom[idx - 1] if idx > 0 else None)
@@ -2157,7 +2321,7 @@ def _recover_wash_cymbal_beats(
             else:
                 ok = pk >= 0.30 * max(hc_p95, 0.01) and rms_db >= cym_ref_db - 14.0
 
-            if ok:
+            if ok and _has_strike(t_beat):
                 updated = _limit_slot_limbs(
                     target + [HitEvent(v=v_dom, vel=92, time_sec=round(t_beat, 4), confidence=0.78)]
                 )
@@ -2404,6 +2568,81 @@ def _smooth_cymbal_consistency(
                                     e.v = "HO"
 
 
+def _phase_align_grid(bar_frames: list[dict], anchor_times: list[float]) -> float:
+    """Shift the beat grid onto the drum attacks: median offset of kick/snare hits from their nearest beat.
+
+    BeatThis follows the full mix and can sit a few ms off the stem-aligned onsets; a common reference
+    keeps quantization margins symmetric and the synth/metronome on the recorded hits.
+    """
+    beats = np.array(sorted(t for bf in bar_frames if not bf["is_tacet"] for t in bf["beat_times"]))
+    if len(beats) < 16 or not anchor_times:
+        return 0.0
+    hits = np.array(sorted(anchor_times))
+    idx = np.clip(np.searchsorted(beats, hits), 1, len(beats) - 1)
+    left, right = beats[idx - 1], beats[idx]
+    nearest = np.where(np.abs(hits - left) <= np.abs(right - hits), left, right)
+    offsets = (hits - nearest)[np.abs(hits - nearest) <= 0.035]
+    if len(offsets) < max(16, int(0.2 * len(beats))):
+        return 0.0
+    shift = float(np.median(offsets))
+    if not 0.002 <= abs(shift) <= 0.025:
+        return 0.0
+    for bf in bar_frames:
+        bf["start_sec"] = max(0.0, bf["start_sec"] + shift)
+        bf["end_sec"] = bf["end_sec"] + shift
+        bf["beat_times"] = [bf["start_sec"]] + [t + shift for t in bf["beat_times"][1:]]
+    return shift
+
+
+def _add_hihat_foot_closes(
+    bars: list[BarData],
+    bar_is_offbeat: dict[int, bool],
+    ev: _Evidence,
+) -> None:
+    """Notate the pedal closing the hi-hat on the beat after an offbeat open hi-hat (disco 'tss-k').
+
+    These on-beat chicks are heard by ADTOF as HH but are too weak (and masked by the kick) to survive as
+    stick hi-hats; dropping them hides the open/close motion, so they are written as HF instead.
+    """
+    if not ev.available:
+        return
+    cym_voices = {"HH", "HO", "HF", "RD", "RB", "CR", "CR2", "RC"}
+    prev_bar: Optional[BarData] = None
+    for idx, bar in enumerate(bars):
+        if bar.is_tacet or len(bar.grid_16) < 16 or len(bar.beat_times) < 4:
+            prev_bar = bar
+            continue
+        off_ho = sum(1 for s in (2, 6, 10, 14) if any(e.v == "HO" for e in bar.grid_16[s]))
+        if not (bar_is_offbeat.get(idx, False) or off_ho >= 3):
+            prev_bar = bar
+            continue
+        tuplet_beats = {tg.beat for tg in bar.tuplets}
+        for s in (0, 4, 8, 12):
+            beat = s // 4
+            if beat in tuplet_beats or any(e.v in cym_voices for e in bar.grid_16[s]):
+                continue
+            if s >= 2:
+                prev_slot = bar.grid_16[s - 2]
+            elif prev_bar is not None and not prev_bar.is_tacet and len(prev_bar.grid_16) >= 16:
+                prev_slot = prev_bar.grid_16[14]
+            else:
+                prev_slot = []
+            if not any(e.v == "HO" for e in prev_slot):
+                continue
+            t_beat = bar.beat_times[beat]
+            a_hh = ev.at(t_beat, "HH")
+            if a_hh < HF_CLOSE_MIN_HH:
+                continue
+            hf = HitEvent(
+                v="HF",
+                vel=int(round(56 + 30 * min(1.0, a_hh))),
+                time_sec=round(ev.peak_time(t_beat, "HH"), 4),
+                confidence=round(min(0.9, 0.5 + 0.5 * a_hh), 3),
+            )
+            bar.grid_16[s] = _limit_slot_limbs(bar.grid_16[s] + [hf])
+        prev_bar = bar
+
+
 def transcribe_drums(
     stems: dict[str, Path],
     bar_frames: list[dict],
@@ -2428,9 +2667,9 @@ def transcribe_drums(
         y, _ = librosa.load(str(stems[key]), sr=SR_ANALYSIS, mono=True)
         audio[key] = y.astype(np.float32)
 
-    adtof_hits: Optional[dict[str, list[tuple[float, float]]]] = None
-    if "drums" in stems:
-        adtof_hits = run_adtof_on_drums(stems["drums"])
+    adtof_out = run_adtof_on_drums(stems["drums"]) if "drums" in stems else None
+    adtof_hits = adtof_out.peaks if adtof_out is not None else None
+    ev = _Evidence(adtof_out.act if adtof_out is not None else None)
 
     if models_used_out is not None:
         models_used_out["drum_transcriber"] = (
@@ -2445,6 +2684,7 @@ def transcribe_drums(
 
     # Bandpass-filtered versions for clean onset alignment & bleed gating
     y_kick_f = _bandpass(audio["kick"], SR_ANALYSIS, 35.0, 180.0)
+    y_kick_click = _bandpass(audio["kick"], SR_ANALYSIS, 1500.0, 8000.0)
     y_kick_sub = _bandpass(audio["kick"], SR_ANALYSIS, 40.0, 110.0)
     y_kick_mid = _bandpass(audio["kick"], SR_ANALYSIS, 180.0, 420.0)
     y_snare_f = _bandpass(audio["snare"], SR_ANALYSIS, 140.0, 8000.0)
@@ -2468,6 +2708,7 @@ def transcribe_drums(
         peak_floor_ratio=0.14,
         env_max_ratio=0.055,
     )
+    raw_kick = [(_align_kick_onset(y_kick_click, y_kick_f, SR_ANALYSIS, t), pk, rw) for t, pk, rw in raw_kick]
     raw_snare = _detect_stem_onsets(
         y_snare_f,
         audio["snare"],
@@ -2551,12 +2792,13 @@ def transcribe_drums(
     all_hits.extend(rc_hits)
 
     # 1. Snare (needed first for Kick & HH snare-bleed guards)
-    snare_hits, snare_times = _fuse_snare_hits(
+    snare_hits, snare_times, snare_tom_like = _fuse_snare_hits(
         audio,
         y_snare_f,
         raw_snare,
         adtof_hits["snare"] if adtof_hits is not None else None,
         active_intervals,
+        ev,
         SR_ANALYSIS,
     )
     all_hits.extend(snare_hits)
@@ -2565,25 +2807,31 @@ def transcribe_drums(
     kick_hits, kick_times = _fuse_kick_hits(
         audio,
         y_kick_f,
+        y_kick_click,
         y_kick_sub,
         y_kick_mid,
         raw_kick,
         adtof_hits["kick"] if adtof_hits is not None else None,
         snare_times,
         active_intervals,
+        ev,
         SR_ANALYSIS,
     )
     all_hits.extend(kick_hits)
+    _phase_align_grid(bar_frames, kick_times + [h.time_sec for h in snare_hits if h.voice in ("SD", "SR")])
 
     # 3. Toms
     tom_hits = _fuse_tom_hits(
         audio,
         y_toms_f,
+        y_snare_f,
         raw_toms,
         adtof_hits["toms"] if adtof_hits is not None else None,
         kick_times,
         snare_times,
         active_intervals,
+        snare_tom_like,
+        ev,
         SR_ANALYSIS,
     )
     all_hits.extend(tom_hits)
@@ -2611,6 +2859,7 @@ def transcribe_drums(
         crash_p95,
         cym_ref_db,
         ride_floor_db,
+        ev,
         SR_ANALYSIS,
     )
     all_hits.extend(cymbal_hits)
@@ -2628,9 +2877,11 @@ def transcribe_drums(
         bar_is_offbeat=bar_is_offbeat,
         cym_ref_db=cym_ref_db,
         hc_p95=hc_p95,
+        ev=ev,
         sr=SR_ANALYSIS,
     )
     _smooth_cymbal_consistency(bars, audio, bar_is_offbeat=bar_is_offbeat, sr=SR_ANALYSIS)
+    _add_hihat_foot_closes(bars, bar_is_offbeat, ev)
     _enrich_sections(sections, bars)
 
     if progress_cb:

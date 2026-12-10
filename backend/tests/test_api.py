@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -95,6 +96,11 @@ def test_isolated_edit_reexport_and_delete(tmp_path: Path, monkeypatch: pytest.M
     assert (tmp_song / "exports" / "drum_score.pdf").exists()
     assert (tmp_song / "exports" / "drums.mid").exists()
     assert (tmp_song / "exports" / "drums_synth.wav").exists()
+
+    corrections = (tmp_song / "corrections.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    assert len(corrections) == 1
+    row = json.loads(corrections[0])
+    assert row["bar"] == 17 and "T1" in row["after"]["grid_16"][0] and "T1" not in row["before"]["grid_16"][0]
 
     res_del = client.delete("/api/songs/tmp-edit-test")
     assert res_del.status_code == 200
