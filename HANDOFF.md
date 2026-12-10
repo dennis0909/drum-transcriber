@@ -153,7 +153,7 @@ drum-transcriber/
 2. `link-song`（Slash - Nothing to Say, 170.2 BPM, 238 小節）：多速前奏、Ride 獨立性；B35/B81/B193 等桶鼓過門曾被分進 snare 軌；副歌第 3 拍多為空（第 1 拍 crash 餘音），不再補鈸。
 3. `link-song-fe01a4`（美秀集團 - 我要你愛, 148.0 BPM, 158 小節）：Disco 反拍 HO + 正拍 HF 合鈸、大量 Tom 過門、0 Ride。
 4. `link-song-b6bbf3`（hue 爛情歌, 103.0 BPM, 154 小節）：恆定拍速、B53–59 Ride + HH、B61–68 副歌 Open HH、B148 收尾。
-- **獨立鼓軌參考答案**：使用者上傳的 `1-drums` / `向陽-x-森-drum` 是《向陽 x 森》同一次錄音的獨立鼓軌（比混音早 25ms）。其高信心 ADTOF 事件已存成 `backend/tests/fixtures/xiangyang_drum_track_reference.json`，`test_xiangyang_matches_isolated_drum_track` 以此量原曲轉譜的各聲部精確率/召回率（2026-12-10：大鼓 0.87/0.95、小鼓 0.91/0.97、桶鼓 0.61/0.73、HH 召回 0.93、Crash 0.44/0.50；舊版 Crash 為 0.15/0.43）。
+- **獨立鼓軌參考答案**：使用者上傳的 `向陽-x-森-drum`（《向陽 x 森(Drum)》）是同一次錄音的原始鼓軌（比混音早 25ms）。其高信心 ADTOF 事件已存成 `backend/tests/fixtures/xiangyang_drum_track_reference.json`，`test_xiangyang_matches_isolated_drum_track` 以此量原曲轉譜的各聲部精確率/召回率（2026-12-10：大鼓 0.87/0.95、小鼓 0.91/0.97、桶鼓 0.61/0.73、HH 召回 0.93、Crash 0.44/0.50；舊版 Crash 為 0.15/0.43）。
 
 ### 常用指令（皆在 `backend/` 下）
 - **後端測試（34 項）**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/pytest tests/test_benchmark.py tests/test_api.py -v`
