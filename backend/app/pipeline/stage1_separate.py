@@ -111,6 +111,41 @@ def _mix_non_drum_stems(stem_paths: list[Path], out_path: Path) -> None:
     sf.write(str(out_path), mix, sample_rate, subtype="PCM_16")
 
 
+def split_drum_stems(drums_path: Path, stems_dir: Path, model_cache_dir: Path) -> dict[str, Path]:
+    """Stage 1B: split a drums-only track into the 6 canonical sub-stems with MDX23C-DrumSep."""
+    from audio_separator.separator import Separator
+
+    stems_dir = Path(stems_dir)
+    tmp_1b = stems_dir / "_tmp_1b"
+    shutil.rmtree(tmp_1b, ignore_errors=True)
+    tmp_1b.mkdir(parents=True, exist_ok=True)
+    try:
+        sep_1b = Separator(
+            log_level=logging.WARNING,
+            model_file_dir=str(model_cache_dir),
+            output_dir=str(tmp_1b),
+            output_format="WAV",
+            use_soundfile=False,
+        )
+        sep_1b.load_model(model_filename=DRUMSEP_MODEL)
+        paths_1b = _resolve_output_paths(sep_1b.separate(str(drums_path)), tmp_1b)
+
+        out: dict[str, Path] = {}
+        for p in paths_1b:
+            mapped = _map_drum_sub_stem(_extract_stem_tag(p))
+            if mapped is not None and p.exists():
+                out[mapped] = stems_dir / f"{mapped}.wav"
+                shutil.move(str(p), str(out[mapped]))
+        _release_torch_memory(sep_1b)
+
+        missing = [s for s in DRUM_SUB_STEMS if s not in out]
+        if missing:
+            raise RuntimeError(f"DrumSep did not produce all 6 required stems. Missing: {missing}, got: {paths_1b}")
+        return out
+    finally:
+        shutil.rmtree(tmp_1b, ignore_errors=True)
+
+
 def separate_audio(
     audio_path: Path,
     stems_dir: Path,
@@ -136,11 +171,8 @@ def separate_audio(
     from audio_separator.separator import Separator
 
     tmp_1a = stems_dir / "_tmp_1a"
-    tmp_1b = stems_dir / "_tmp_1b"
     shutil.rmtree(tmp_1a, ignore_errors=True)
-    shutil.rmtree(tmp_1b, ignore_errors=True)
     tmp_1a.mkdir(parents=True, exist_ok=True)
-    tmp_1b.mkdir(parents=True, exist_ok=True)
 
     try:
         # Stage 1A: Full mix -> Drums + No-Drums
@@ -181,37 +213,10 @@ def separate_audio(
         # Stage 1B: Drums -> 6 drum sub-stems
         if progress_cb:
             progress_cb("Stage 1B: 正在使用 MDX23C-DrumSep 細分 6 軌鼓組聲部...", 0.55)
-
-        sep_1b = Separator(
-            log_level=logging.WARNING,
-            model_file_dir=str(model_cache_dir),
-            output_dir=str(tmp_1b),
-            output_format="WAV",
-            use_soundfile=False,
-        )
-        sep_1b.load_model(model_filename=DRUMSEP_MODEL)
-        raw_1b = sep_1b.separate(str(canonical_paths["drums"]))
-        paths_1b = _resolve_output_paths(raw_1b, tmp_1b)
-
-        found_subs: set[str] = set()
-        for p in paths_1b:
-            tag = _extract_stem_tag(p)
-            mapped = _map_drum_sub_stem(tag)
-            if mapped is not None and p.exists():
-                shutil.move(str(p), str(canonical_paths[mapped]))
-                found_subs.add(mapped)
-
-        _release_torch_memory(sep_1b)
-
-        missing = [s for s in DRUM_SUB_STEMS if s not in found_subs]
-        if missing:
-            raise RuntimeError(
-                f"DrumSep did not produce all 6 required stems. Missing: {missing}, got: {paths_1b}"
-            )
+        split_drum_stems(canonical_paths["drums"], stems_dir, model_cache_dir)
 
         if progress_cb:
             progress_cb("Stage 1 完成：已取得純鼓軌、無鼓伴奏及 6 軌獨立鼓組", 1.0)
         return canonical_paths
     finally:
         shutil.rmtree(tmp_1a, ignore_errors=True)
-        shutil.rmtree(tmp_1b, ignore_errors=True)

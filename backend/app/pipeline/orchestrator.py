@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from app.models.score import ScoreDocument
+from app.pipeline.drum_track import drum_track_info
 from app.pipeline.stage1_separate import CANONICAL_STEMS, separate_audio
 from app.pipeline.stage2_structure import analyze_structure, build_beat_points, sync_section_times
 from app.pipeline.stage3_transcribe import transcribe_drums
@@ -21,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DATA_PROJECTS_DIR = PROJECT_ROOT / "data" / "projects"
+# Frozen copies of the benchmark songs for tests/tools, separate from the user's library (data/projects).
+BENCHMARKS_DIR = PROJECT_ROOT / "data" / "benchmarks"
 MODEL_CACHE_DIR = PROJECT_ROOT / "model_cache"
 
 ProgressCallback = Callable[[int, str, float], None]
@@ -111,12 +114,18 @@ def run_full_pipeline(
         beats_per_bar=meta.beats_per_bar,
         progress_cb=_emit(3),
         models_used_out=meta.models_used,
+        clean_drums=drum_track_info(project_dir) is not None,
     )
     # Stage 3 phase-aligns bar_frames onto the drum attacks in place; re-derive what Stage 2 built from them.
     beat_points = build_beat_points(bar_frames)
     sync_section_times(sections, bar_frames)
 
     meta.models_used["pipeline_rev"] = pipeline_revision()
+    attached = drum_track_info(project_dir)
+    if attached:
+        meta.models_used["drum_source"] = (
+            f"原始鼓軌 {attached['file']}（對齊 {attached['shift_sec'] * 1000:+.0f} ms，相關 {attached['alignment_corr']:.2f}）"
+        )
     if drum_kit:
         meta.drum_kit = normalize_drum_kit(drum_kit)
 

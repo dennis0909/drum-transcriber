@@ -23,10 +23,10 @@ from app.pipeline.diagnostics import (
 from app.pipeline.orchestrator import pipeline_revision
 from app.pipeline.stage1_separate import CANONICAL_STEMS
 
-PROJECT_DIR = Path(__file__).resolve().parents[2] / "data" / "projects" / "xiangyang-sen"
-PROJECT_LINK_DIR = Path(__file__).resolve().parents[2] / "data" / "projects" / "link-song"
-PROJECT_CRAZY_LOVER_DIR = Path(__file__).resolve().parents[2] / "data" / "projects" / "link-song-fe01a4"
-PROJECT_SICK_LOVE_DIR = Path(__file__).resolve().parents[2] / "data" / "projects" / "link-song-b6bbf3"
+PROJECT_DIR = Path(__file__).resolve().parents[2] / "data" / "benchmarks" / "xiangyang-sen"
+PROJECT_LINK_DIR = Path(__file__).resolve().parents[2] / "data" / "benchmarks" / "link-song"
+PROJECT_CRAZY_LOVER_DIR = Path(__file__).resolve().parents[2] / "data" / "benchmarks" / "link-song-fe01a4"
+PROJECT_SICK_LOVE_DIR = Path(__file__).resolve().parents[2] / "data" / "benchmarks" / "link-song-b6bbf3"
 BENCHMARK_DIRS = (PROJECT_DIR, PROJECT_LINK_DIR, PROJECT_CRAZY_LOVER_DIR, PROJECT_SICK_LOVE_DIR)
 
 
@@ -44,7 +44,7 @@ def _bars_overlapping(score: ScoreDocument, t0: float, t1: float):
 def score() -> ScoreDocument:
     score_path = PROJECT_DIR / "score.json"
     if not score_path.exists():
-        pytest.skip("Benchmark output data/projects/xiangyang-sen/score.json not generated yet.")
+        pytest.skip("Benchmark output data/benchmarks/xiangyang-sen/score.json not generated yet.")
     return ScoreDocument.model_validate_json(score_path.read_text(encoding="utf-8"))
 
 
@@ -194,7 +194,7 @@ def test_bar33_bar34_32nd_note_fill_and_ft_pitch(score: ScoreDocument) -> None:
 def score_link() -> ScoreDocument:
     score_path = PROJECT_LINK_DIR / "score.json"
     if not score_path.exists():
-        pytest.skip("Benchmark output data/projects/link-song/score.json not generated yet.")
+        pytest.skip("Benchmark output data/benchmarks/link-song/score.json not generated yet.")
     return ScoreDocument.model_validate_json(score_path.read_text(encoding="utf-8"))
 
 
@@ -314,7 +314,7 @@ def test_link_beat1_and_chorus_wash_recovery(score_link: ScoreDocument) -> None:
 def score_crazy_lover() -> ScoreDocument:
     score_path = PROJECT_CRAZY_LOVER_DIR / "score.json"
     if not score_path.exists():
-        pytest.skip("Benchmark output data/projects/link-song-fe01a4/score.json not generated yet.")
+        pytest.skip("Benchmark output data/benchmarks/link-song-fe01a4/score.json not generated yet.")
     return ScoreDocument.model_validate_json(score_path.read_text(encoding="utf-8"))
 
 
@@ -495,7 +495,7 @@ def test_cymbal_ostinato_consistency_and_no_impossible_collisions(
 def score_sick_love() -> ScoreDocument:
     score_path = PROJECT_SICK_LOVE_DIR / "score.json"
     if not score_path.exists():
-        pytest.skip("Benchmark output data/projects/link-song-b6bbf3/score.json not generated yet.")
+        pytest.skip("Benchmark output data/benchmarks/link-song-b6bbf3/score.json not generated yet.")
     return ScoreDocument.model_validate_json(score_path.read_text(encoding="utf-8"))
 
 

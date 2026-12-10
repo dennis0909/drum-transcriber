@@ -15,12 +15,13 @@ from urllib.parse import quote
 
 import librosa
 import numpy as np
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from app.api.job_manager import get_projects_root
+from app.api.job_manager import JobState, get_projects_root, job_manager
+from app.api.jobs import ALLOWED_AUDIO_EXTS
 from app.api.library_store import VALID_SONG_ID_RE, load_library_state, remove_song_from_library
 from app.models.score import BarData, ScoreDocument
 from app.pipeline.orchestrator import _find_source_audio, re_export_project, re_synth_project
@@ -183,6 +184,27 @@ async def update_song_score(
 async def reexport_song(song_id: str) -> ScoreDocument:
     project_dir = _safe_project_dir(song_id)
     return await run_in_threadpool(re_export_project, project_dir)
+
+
+@router.post("/{song_id}/drum-track", response_model=JobState)
+async def attach_song_drum_track(song_id: str, file: UploadFile = File(...)) -> JobState:
+    """Re-transcribe from the song's original drum recording (aligned to the mix automatically)."""
+    project_dir = _safe_project_dir(song_id)
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in ALLOWED_AUDIO_EXTS:
+        raise HTTPException(status_code=400, detail=f"不支援的音檔格式：{ext or '未知'}")
+    upload = project_dir / f"_upload_drum_track_{uuid.uuid4().hex[:8]}{ext}"
+    with upload.open("wb") as fh:
+        shutil.copyfileobj(file.file, fh)
+    return job_manager.submit_drum_track_job(song_id, _load_score(project_dir).meta.title, upload)
+
+
+@router.delete("/{song_id}/drum-track", response_model=JobState)
+async def detach_song_drum_track(song_id: str) -> JobState:
+    project_dir = _safe_project_dir(song_id)
+    if not (project_dir / "stems_separated" / "drums.wav").exists():
+        raise HTTPException(status_code=400, detail="這首歌沒有掛上原始鼓軌。")
+    return job_manager.submit_drum_track_job(song_id, _load_score(project_dir).meta.title, None)
 
 
 @router.post("/{song_id}/kit", response_model=ScoreDocument)

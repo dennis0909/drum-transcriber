@@ -1,5 +1,6 @@
 backend/.venv/
 data/projects/
+data/benchmarks/
 model_cache/
 frontend/node_modules/
 frontend/dist/

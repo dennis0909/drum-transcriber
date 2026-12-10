@@ -1,8 +1,8 @@
 """Regenerate projects with the current Stage 2-5 pipeline, reusing cached stems (no separation).
 
 Usage (from backend/):
-    PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/python -m tools.regen_benchmarks            # 4 benchmark songs
-    PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/python -m tools.regen_benchmarks <song_id>  # specific projects
+    PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/python -m tools.regen_benchmarks                      # 4 benchmarks (data/benchmarks)
+    PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/python -m tools.regen_benchmarks --library <song_id>  # user library projects
 
 Each score.json is copied to <project>/backups/ first; title and drum kit are preserved.
 """
@@ -13,14 +13,15 @@ import argparse
 import json
 import shutil
 import time
+from pathlib import Path
 
-from app.pipeline.orchestrator import DATA_PROJECTS_DIR, _find_source_audio, pipeline_revision, run_full_pipeline
+from app.pipeline.orchestrator import BENCHMARKS_DIR, DATA_PROJECTS_DIR, _find_source_audio, pipeline_revision, run_full_pipeline
 
 BENCHMARK_IDS = ("xiangyang-sen", "link-song", "link-song-fe01a4", "link-song-b6bbf3")
 
 
-def regen(project_id: str) -> None:
-    project_dir = DATA_PROJECTS_DIR / project_id
+def regen(project_id: str, root: Path = BENCHMARKS_DIR) -> None:
+    project_dir = root / project_id
     score_path = project_dir / "score.json"
     meta = json.loads(score_path.read_text(encoding="utf-8"))["meta"]
 
@@ -34,7 +35,7 @@ def regen(project_id: str) -> None:
         title=meta["title"],
         project_id=project_id,
         force_separate=False,
-        projects_root=DATA_PROJECTS_DIR,
+        projects_root=root,
         drum_kit=meta.get("drum_kit"),
     )
     print(
@@ -46,10 +47,12 @@ def regen(project_id: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ids", nargs="*", default=list(BENCHMARK_IDS))
+    parser.add_argument("--library", action="store_true", help="regenerate projects in the user library (data/projects)")
     args = parser.parse_args()
-    print(f"pipeline rev {pipeline_revision()}")
+    root = DATA_PROJECTS_DIR if args.library else BENCHMARKS_DIR
+    print(f"pipeline rev {pipeline_revision()} · {root}")
     for project_id in args.ids:
-        regen(project_id)
+        regen(project_id, root)
 
 
 if __name__ == "__main__":

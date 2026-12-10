@@ -137,6 +137,27 @@ export function submitUrlJob(
   });
 }
 
+export function uploadDrumTrack(songId: string, file: File): Promise<JobState> {
+  const form = new FormData();
+  form.append("file", file);
+  return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/drum-track`, { method: "POST", body: form });
+}
+
+export function removeDrumTrack(songId: string): Promise<JobState> {
+  return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/drum-track`, { method: "DELETE" });
+}
+
+/** Follow a background job over SSE until it finishes; returns an unsubscribe function. */
+export function watchJob(jobId: string, onUpdate: (job: JobState) => void): () => void {
+  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+  es.onmessage = (evt) => {
+    const job: JobState = JSON.parse(evt.data);
+    onUpdate(job);
+    if (job.status === "done" || job.status === "error") es.close();
+  };
+  return () => es.close();
+}
+
 export type MediaTrack =
   | "original"
   | "drums"

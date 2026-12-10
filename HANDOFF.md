@@ -2,6 +2,7 @@
 
 > 本文件彙整截至 **2026-12-10** 的完整系統架構、5 階段 AI 採譜與音訊管線實作細節、API / 資料格式、測試基準與開發踩坑紀錄，供後續接手開發或除錯的 AI 模型與工程師快速上手。
 > 2026-12-10 晚間更新：Stage 2/3 改為「ADTOF 證據仲裁」、拍點與大鼓時間修正、證據式測試與獨立鼓軌參考答案、前端 score-first 介面重構（見第 3、5、6、7 節）。
+> 2026-12-11 更新：基準曲移到 `data/benchmarks/`（與使用者曲庫分開）、「掛原始鼓軌採譜」功能、快速雙踏、乾淨鼓軌的 Crash 門檻與鈸滾奏前導判定（見第 3、4、5 節）。
 
 ---
 
@@ -31,10 +32,13 @@ drum-transcriber/
 ├── start.sh                           # 本機/開發啟動腳本
 ├── 啟動鼓譜分析.command               # Finder 雙擊啟動器
 ├── model_cache/                       # Demucs / MDX23C / BeatThis 模型快取
-├── data/projects/<song_id>/           # 各歌曲專案（git 忽略）
+├── data/benchmarks/<song_id>/         # 4 首基準曲的凍結複本（APFS clone，測試/工具專用，git 忽略）
+├── data/projects/<song_id>/           # 使用者曲庫（線上服務讀這裡，git 忽略）
 │   ├── source.mp3, score.json, waveform.json, exports/
 │   ├── stems/                         # 6 子軌 + drums/no_drums；adtof_act.npz = ADTOF 逐幀機率快取
-│   ├── backups/                       # tools.regen_benchmarks 重產前的 score.json 備份
+│   ├── backups/                       # 重產或掛鼓軌前的 score.json 備份
+│   ├── drum_track.<ext> / drum_track.json  # 掛上的原始鼓軌與對齊資訊（shift_sec、相關係數）
+│   ├── stems_separated/               # 掛鼓軌時保存的 AI 分軌（「改回」時還原）
 │   └── corrections.jsonl              # 使用者在編輯器儲存的小節修正（改前/改後，供評估用）
 ├── backend/
 │   ├── pyproject.toml                 # Python 3.11 依賴設定（app 以 editable 安裝）
@@ -52,6 +56,7 @@ drum-transcriber/
 │   │   └── pipeline/
 │   │       ├── orchestrator.py        # 串接 Stage 1–5、pipeline_revision() 指紋、re_export / re_synth
 │   │       ├── adtof_adapter.py       # ADTOF-pytorch 推論（CPU）＋逐幀機率快取，回傳 AdtofOutput(peaks, act)
+│   │       ├── drum_track.py          # 原始鼓軌：起音包絡互相關對齊、DrumSep 細分、換入/還原分軌
 │   │       ├── diagnostics.py         # 證據診斷：與 ADTOF 的家族矛盾、漏掉的高信心峰值、同時擊打偏差、拍格抖動
 │   │       ├── stage0_ingest.py       # yt-dlp + FFmpeg 下載轉檔 MP3
 │   │       ├── stage1_separate.py     # Demucs (htdemucs_ft) + MDX23C-DrumSep 6 軌分離
@@ -60,11 +65,11 @@ drum-transcriber/
 │   │       ├── stage4_audio.py        # AVL 多力度鼓組合成、HO Choke、動態 Tempo Map MIDI 與混音 MP3
 │   │       └── stage5_pdf.py          # 向量五線鼓譜 SVG（render-systems 帶每拍 x 座標）與 Chrome PDF
 │   ├── tools/
-│   │   ├── regen_benchmarks.py        # 以現行程式重產 Stage 2–5（沿用分軌、先備份、保留曲名與鼓組）
-│   │   └── diag_report.py             # 證據報告（量測基準）
+│   │   ├── regen_benchmarks.py        # 以現行程式重產 Stage 2–5（預設 data/benchmarks；--library 改曲庫）
+│   │   └── diag_report.py             # 證據報告（量測基準；--library 改曲庫）
 │   └── tests/
 │       ├── test_benchmark.py          # 4 首基準曲 + 證據式回歸 + 獨立鼓軌參考答案（25 cases）
-│       ├── test_api.py                # FastAPI 整合測試（9 cases，含修正紀錄與中文 song_id）
+│       ├── test_api.py                # FastAPI 整合測試（11 cases，含修正紀錄、中文 song_id、鼓軌對齊與端點）
 │       └── fixtures/xiangyang_drum_track_reference.json  # 《向陽 x 森》獨立鼓軌的高信心事件（參考答案）
 └── frontend/
     ├── package.json                   # React 19 + Vite 6 + TypeScript + Tailwind v4
@@ -95,7 +100,8 @@ drum-transcriber/
   1. `htdemucs_ft.yaml`：原曲分離為 `drums.wav` 與非鼓混合伴奏 `no_drums.wav`。
   2. `MDX23C-DrumSep-aufr33-jarredou.ckpt`：將 `drums.wav` 拆為 6 條標準子軌：`kick`, `snare`, `toms`, `hh`, `ride`, `crash`（全部位於 `stems/`）。
 - 若 `CANONICAL_STEMS` 均已存在且 > 1KB，預設命中快取（`force_separate=False` 時跳過 Stage 1）。
-- **已知限制**：MDX23C 常把高音桶鼓分進 snare 軌、在混音中把 crash 分得很弱；Stage 3 以 ADTOF 決定鼓的家族來補救。
+- **已知限制**：MDX23C 常把高音桶鼓分進 snare 軌、在混音中把 crash 分得很弱；Stage 3 以 ADTOF 決定鼓的家族來補救。混音分離也可能完全丟失細節（例：《向陽 x 森》約 40 處快速雙踏的第二下在 drums 軌裡不存在），這類情況只能靠「掛原始鼓軌」。
+- `split_drum_stems()`：Stage 1B（MDX23C 6 軌細分）獨立函式，原始鼓軌也走這裡。
 
 ### Stage 2 (`stage2_structure.py`)
 - `_track_beats()`：`beat_this` 的 `Audio2Frames` 取 50 fps beat/downbeat logits → `Postprocessor(minimal)` 取峰 → **`_refine_peak_times()` 拋物線次幀內插**（原本拍點被量化在 20ms 幀格上，相鄰拍長交替跳 20ms）；downbeat 吸附到最近的精修 beat。
@@ -115,6 +121,9 @@ drum-transcriber/
   5. **Disco 開合鈸**：反拍 HO 之後的正拍若 ADTOF HH ≥ 0.25，記為 `HF`（腳踩合鈸），不再整個刪掉。
   6. **大鼓起音**：`_align_kick_onset()` 對齊 kick 軌 1.5–8 kHz 擊槌聲（35–180Hz 鼓身慢 15–20ms，過去 BD 比同時擊打的鈸/小鼓晚 12–22ms）。
   7. **拍格相位對齊 (`_phase_align_grid`)**：融合 kick/snare 後，以其相對最近拍點的中位偏移（2–25ms 內）平移整個小節格點。
+  8. **快速雙踏**：ADTOF 大鼓去重窗 35ms；`_suppress_decay_echoes` 對 35–65ms 內的第二下要求擊槌頻帶有新瞬態（`_fresh_click`）才保留；量化時兩下會擠進同一格者（35–90ms）改寫為 32 分（`_separate_fast_doubles` / `_assign_division_slots`，前一下放前一個 32 分格）。
+  9. **乾淨鼓軌模式 (`clean_drums`)**：orchestrator 偵測到 `drum_track.json` 時傳入；Crash 升格改用 CY ≥ 0.30、相對路徑 CY ≥ 0.40（乾淨鼓軌上開鈸的 CY 可達 0.15–0.22，混音門檻會誤升 Crash）。
+  10. **鈸滾奏 (`_detect_cymbal_rolls` + Stage 2 前導判定)**：包絡先經 `swell_envelope_db()`（-100dB 地板 + 2 幀最大值保持，填平滾奏起伏但保留 Crash 的突然起音）；漸強在下一個有鼓小節的正拍截止；落在無鼓小節且下一小節有鼓時，該小節改為有鼓並記 RC（原始鼓軌前面是數位靜音時 Stage 2 會漏判）。
 - 既有融合規則仍在：`_suppress_decay_echoes` 餘音回彈、kick/snare 低頻串音比、Floor Tom 共振誤觸防護、`KMeans(log2 F0)` 分 T1/T2/FT、`_detect_cymbal_rolls`（因果濾波 RC）、Ride 起音上升比、Crash Wash Bloom、`_smooth_cymbal_consistency`、`_quantize_bars`（16 分 / 3 / 6 / 32 分）與四肢 + 單鈸互斥。
 - **Cue**：「32分音符過門」只標含小鼓/桶鼓的 32 分音型（單純 32 分雙踏不標）。
 
@@ -141,6 +150,7 @@ drum-transcriber/
   - `POST /api/songs/{song_id}/kit` (Body: `{"drum_kit": "<kit_id>"}`) → 重算 Stage 4
   - `GET /api/library` / `PUT /api/library/order`、`/api/library/playlists*`
   - `PUT /api/songs/{song_id}/score?reexport=true` → 儲存並重跑 Stage 4–5；**有變動的小節（改前/改後聲部）追加寫入 `corrections.jsonl`**
+  - `POST /api/songs/{song_id}/drum-track`（multipart `file`）→ 回傳 JobState（`source_type: "drum_track"`）：自動對齊（±30 秒、相關 < 0.15 拒絕）→ DrumSep → 重跑 Stage 2–5；`DELETE /api/songs/{song_id}/drum-track` → 還原 AI 分軌並重跑。`meta.models_used.drum_source` 標示來源。
   - `GET /api/songs/{song_id}/render-systems`、`GET /api/songs/{song_id}/waveform`
   - `GET /api/songs/{song_id}/media/{track}`、`GET /api/songs/{song_id}/exports/{kind}`
 
@@ -148,18 +158,18 @@ drum-transcriber/
 
 ## 5. 基準歌曲、參考答案與常用指令
 
-### 基準曲目 (`data/projects/`)
+### 基準曲目 (`data/benchmarks/`，與曲庫 `data/projects/` 的同名歌互不影響)
 1. `xiangyang-sen`（《向陽 x 森》86.3 BPM, 76 小節）：Bar 8 `RC`、Half-Time、B33–34 32 分雙踏與桶鼓。高潮 B62–64 是大聲的 Open HH（不是 Crash Wash，已用獨立鼓軌確認）。
 2. `link-song`（Slash - Nothing to Say, 170.2 BPM, 238 小節）：多速前奏、Ride 獨立性；B35/B81/B193 等桶鼓過門曾被分進 snare 軌；副歌第 3 拍多為空（第 1 拍 crash 餘音），不再補鈸。
 3. `link-song-fe01a4`（美秀集團 - 我要你愛, 148.0 BPM, 158 小節）：Disco 反拍 HO + 正拍 HF 合鈸、大量 Tom 過門、0 Ride。
 4. `link-song-b6bbf3`（hue 爛情歌, 103.0 BPM, 154 小節）：恆定拍速、B53–59 Ride + HH、B61–68 副歌 Open HH、B148 收尾。
-- **獨立鼓軌參考答案**：使用者上傳的 `向陽-x-森-drum`（《向陽 x 森(Drum)》）是同一次錄音的原始鼓軌（比混音早 25ms）。其高信心 ADTOF 事件已存成 `backend/tests/fixtures/xiangyang_drum_track_reference.json`，`test_xiangyang_matches_isolated_drum_track` 以此量原曲轉譜的各聲部精確率/召回率（2026-12-10：大鼓 0.87/0.95、小鼓 0.91/0.97、桶鼓 0.61/0.73、HH 召回 0.93、Crash 0.44/0.50；舊版 Crash 為 0.15/0.43）。
+- **獨立鼓軌參考答案**：使用者上傳的 `向陽-x-森-drum`（《向陽 x 森(Drum)》）是同一次錄音的原始鼓軌（比混音早 23ms），曲庫的《向陽 x 森》已掛上它採譜（召回：大鼓 0.99、小鼓 0.99、桶鼓 0.87、HH 0.96、Crash 1.00）。其高信心 ADTOF 事件已存成 `backend/tests/fixtures/xiangyang_drum_track_reference.json`，`test_xiangyang_matches_isolated_drum_track` 以此量原曲轉譜的各聲部精確率/召回率（2026-12-10：大鼓 0.87/0.95、小鼓 0.91/0.97、桶鼓 0.61/0.73、HH 召回 0.93、Crash 0.44/0.50；舊版 Crash 為 0.15/0.43）。
 
 ### 常用指令（皆在 `backend/` 下）
-- **後端測試（34 項）**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/pytest tests/test_benchmark.py tests/test_api.py -v`
+- **後端測試（36 項）**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/pytest tests/test_benchmark.py tests/test_api.py -v`
 - **改了 Stage 2/3 之後必做**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/python -m tools.regen_benchmarks`（約 2 分鐘；`test_benchmarks_match_current_pipeline_revision` 會擋下過期輸出）
-- **重產指定歌曲**：`... -m tools.regen_benchmarks <song_id> [<song_id> ...]`（先備份到 `<project>/backups/`）
-- **證據報告**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/python -m tools.diag_report [<song_id> ...]`
+- **重產曲庫歌曲**：`... -m tools.regen_benchmarks --library <song_id> [...]`（先備份到 `<project>/backups/`；掛了鼓軌的歌會沿用鼓軌）
+- **證據報告**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/python -m tools.diag_report [--library] [<song_id> ...]`
 - **前端**：`cd frontend && npx tsc --noEmit && npm run build`
 - **CLI 分析新歌**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/python -m app.cli analyze /path/to/song.mp3 --title "Song Title"`
 
@@ -171,7 +181,7 @@ drum-transcriber/
 2. **先看證據，再動規則或測試**：用 `tools.diag_report` 與 `app/pipeline/diagnostics.py` 看「與 ADTOF 的家族矛盾、漏掉的高信心峰值、無證據的鈸」。若既有測試的期望與 ADTOF + 分軌 + 鼓軌參考三方證據相反，應修正測試並在測試註解寫明證據（本次已修：xiangyang 高潮 Crash Wash、link-song 副歌四分鈸骨幹、fe01a4 Disco 正拍）。
 3. **比對社群譜前先驗證分軌與 ADTOF**：Songsterr 常簡化；判斷前檢查 `stems/*.wav` 與 `stems/adtof_act.npz`。
 4. **時間量測**：同時擊打偏差用 `diagnostics.unison_offset_ms`（應在 ±5ms 內）；音訊同步用 2ms RMS 起音交叉相關，勿用 `librosa.onset_strength`。ADTOF 峰值幀本身落在起音之後，拿來當時間參考會偏。
-5. **測試讀的是磁碟上的 `score.json`**：所以改 Stage 2/3 後一定要 `tools.regen_benchmarks`；`pipeline_rev` 測試會提醒。
+5. **測試讀的是 `data/benchmarks/` 的 `score.json`**：改 Stage 2/3 後一定要 `tools.regen_benchmarks`（`pipeline_rev` 測試會提醒）；曲庫歌曲（`data/projects/`）由使用者自行編輯/掛鼓軌，不影響測試。
 6. **FastAPI 靜態路由順序**：`/drum-kits` 須在 `/{song_id}` 之前。
 7. **16GB 記憶體防護**：`max_workers=1`、ADTOF 跑 CPU、Stage 1/2 後 `_release_mps()`。
 8. **已知限制 / 後續方向**：
@@ -190,3 +200,4 @@ drum-transcriber/
 - **編輯**：桌機為底部停靠面板（鼓譜仍可見）；每拍可轉 16 分 / 三連音 / 六連音 / 32 分；複製/貼上/復原；修改先暫存（鼓譜紫框），一次「儲存 n 個小節」只重跑一次 Stage 4–5。
 - **快捷鍵**：Space 播放/暫停、←/→ 上/下一小節、J/K 下/上一個待覆核、L 循環小節、E 編輯、Shift+點擊延伸循環、Esc 關閉、⌘Z 復原（編輯器內）。
 - **節拍器**：在 AudioContext 時鐘上預先排程（lookahead 120ms），不再於畫面更新時才觸發。
+- **原始鼓軌**：標頭「上傳原始鼓軌」→ 確認會覆蓋目前鼓譜 → 任務進度（SSE）→ 完成後重新載入；已掛鼓軌時顯示「原始鼓軌採譜｜改回」。

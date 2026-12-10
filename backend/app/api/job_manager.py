@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import shutil
 import threading
 import time
 import uuid
@@ -14,7 +16,14 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel
 
-from app.pipeline.orchestrator import DATA_PROJECTS_DIR, MODEL_CACHE_DIR, _slugify_project_id, run_full_pipeline
+from app.pipeline.drum_track import attach_drum_track, detach_drum_track
+from app.pipeline.orchestrator import (
+    DATA_PROJECTS_DIR,
+    MODEL_CACHE_DIR,
+    _find_source_audio,
+    _slugify_project_id,
+    run_full_pipeline,
+)
 from app.pipeline.stage0_ingest import ingest_audio_url
 
 logger = logging.getLogger(__name__)
@@ -31,7 +40,7 @@ class JobState(BaseModel):
     job_id: str
     project_id: str
     title: str
-    source_type: Literal["upload", "url"]
+    source_type: Literal["upload", "url", "drum_track"]
     status: Literal["queued", "running", "done", "error"]
     stage: int
     total_stages: int
@@ -173,6 +182,63 @@ class JobManager:
             self._jobs[job_id] = job
         self._executor.submit(self._run_url_worker, job_id, url, project_id, title, bpm_hint)
         return job
+
+    def submit_drum_track_job(self, project_id: str, title: str, drum_track: Optional[Path]) -> JobState:
+        """Re-transcribe an existing song from an uploaded drum track (or revert when ``drum_track`` is None)."""
+        now = time.time()
+        job_id = uuid.uuid4().hex[:12]
+        job = JobState(
+            job_id=job_id,
+            project_id=project_id,
+            title=title,
+            source_type="drum_track",
+            status="queued",
+            stage=1,
+            total_stages=5,
+            progress=0.0,
+            message="已加入排程：用原始鼓軌重新採譜..." if drum_track else "已加入排程：改回 AI 分軌採譜...",
+            created_at=now,
+            updated_at=now,
+        )
+        with self._lock:
+            self._jobs[job_id] = job
+        self._executor.submit(self._run_drum_track_worker, job_id, project_id, drum_track)
+        return job
+
+    def _run_drum_track_worker(self, job_id: str, project_id: str, drum_track: Optional[Path]) -> None:
+        projects_root = get_projects_root()
+        project_dir = projects_root / project_id
+        self._update(job_id, status="running", stage=1, progress=0.02, message="開始處理鼓軌...")
+        try:
+            def _cb(stage: int, msg: str, frac: float) -> None:
+                self._update(job_id, stage=stage, progress=_overall_progress(stage, frac, has_stage0=False), message=msg)
+
+            if drum_track is not None:
+                attach_drum_track(project_dir, drum_track, MODEL_CACHE_DIR, progress_cb=lambda msg, frac: _cb(1, msg, frac))
+            else:
+                detach_drum_track(project_dir)
+            score_path = project_dir / "score.json"
+            backup_dir = project_dir / "backups"
+            backup_dir.mkdir(exist_ok=True)
+            shutil.copy2(score_path, backup_dir / f"score-{time.strftime('%Y%m%d-%H%M%S')}-before-drum-track.json")
+            meta = json.loads(score_path.read_text(encoding="utf-8"))["meta"]
+            run_full_pipeline(
+                audio_path=_find_source_audio(project_dir),
+                title=meta["title"],
+                project_id=project_id,
+                projects_root=projects_root,
+                model_cache_dir=MODEL_CACHE_DIR,
+                progress_cb=_cb,
+                drum_kit=meta.get("drum_kit"),
+            )
+            done_msg = "已用原始鼓軌完成重新採譜" if drum_track is not None else "已改回 AI 分軌採譜"
+            self._update(job_id, status="done", stage=5, progress=1.0, message=done_msg)
+        except Exception as exc:
+            logger.exception("Drum-track job %s failed", job_id)
+            self._update(job_id, status="error", error=str(exc), message=f"處理失敗：{exc}")
+        finally:
+            if drum_track is not None:
+                drum_track.unlink(missing_ok=True)
 
     def _run_upload_worker(
         self,

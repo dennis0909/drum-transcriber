@@ -16,6 +16,7 @@ import soundfile as sf
 import torch
 
 from app.models.score import BeatPoint, ScoreMeta, SectionInfo
+from app.pipeline.stage3_transcribe import swell_envelope_db
 
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
@@ -546,12 +547,14 @@ def _compute_bar_activity_and_feel(
     sos_cym = scipy.signal.butter(4, [1500.0 / nyq, min(10000.0 / nyq, 0.96)], btype="bandpass", output="sos")
     y_cym_f = scipy.signal.sosfilt(sos_cym, y_cym_raw).astype(np.float32)
     hop_cym = max(1, int(0.050 * sr))
-    cym_env_db = np.array(
-        [
-            20.0 * np.log10(float(np.sqrt(np.mean(y_cym_f[k : k + hop_cym] ** 2))) + 1e-9)
-            for k in range(0, max(1, len(y_cym_f) - hop_cym + 1), hop_cym)
-        ],
-        dtype=np.float64,
+    cym_env_db = swell_envelope_db(
+        np.array(
+            [
+                20.0 * np.log10(float(np.sqrt(np.mean(y_cym_f[k : k + hop_cym] ** 2))) + 1e-9)
+                for k in range(0, max(1, len(y_cym_f) - hop_cym + 1), hop_cym)
+            ],
+            dtype=np.float64,
+        )
     )
     for i in range(len(bar_frames) - 1):
         b = bar_frames[i]

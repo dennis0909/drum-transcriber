@@ -152,7 +152,7 @@ export interface JobState {
   job_id: string;
   project_id: string;
   title: string;
-  source_type: "upload" | "url";
+  source_type: "upload" | "url" | "drum_track";
   status: "queued" | "running" | "done" | "error";
   stage: number;
   total_stages: number;

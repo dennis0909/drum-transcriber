@@ -6,15 +6,26 @@ import json
 import shutil
 from pathlib import Path
 
+import numpy as np
+import soundfile as sf
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
 from app.models.score import HitEvent, ScoreDocument
+from app.pipeline.drum_track import estimate_alignment
 
 client = TestClient(app)
 
-REAL_PROJECT = Path(__file__).resolve().parents[2] / "data" / "projects" / "xiangyang-sen"
+BENCHMARKS_ROOT = Path(__file__).resolve().parents[2] / "data" / "benchmarks"
+REAL_PROJECT = BENCHMARKS_ROOT / "xiangyang-sen"
+
+
+@pytest.fixture(autouse=True)
+def _serve_benchmark_projects(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Read the frozen benchmark copies, never the user's live library (tests needing a writable root override this).
+    monkeypatch.setenv("DRUM_PROJECTS_DIR", str(BENCHMARKS_ROOT))
 
 
 def test_health() -> None:
@@ -212,3 +223,34 @@ def test_unicode_project_id_listed_and_served(tmp_path: Path, monkeypatch: pytes
     assert song_id in listed
     assert client.get(f"/api/songs/{song_id}").status_code == 200
     assert client.get("/api/songs/..%2Fescape").status_code in (400, 404)
+
+
+def test_drum_track_alignment_recovers_offset(tmp_path: Path) -> None:
+    sr = 22050
+    rng = np.random.default_rng(7)
+    mix_drums = np.zeros(sr * 40, dtype=np.float32)
+    for t in np.sort(rng.uniform(1.0, 39.0, 160)):
+        i = int(t * sr)
+        hit = rng.normal(0, 1, 600).astype(np.float32) * np.exp(-np.arange(600) / 120.0).astype(np.float32)
+        mix_drums[i : i + 600] += 0.4 * hit
+    delay = int(0.137 * sr)  # the drum file starts 137 ms later than the song
+    drum_file = np.concatenate([np.zeros(delay, dtype=np.float32), mix_drums])
+    drum_file += rng.normal(0, 0.003, len(drum_file)).astype(np.float32)
+    sf.write(tmp_path / "ref.wav", mix_drums, sr)
+    sf.write(tmp_path / "trk.wav", drum_file, sr)
+
+    shift, corr = estimate_alignment(tmp_path / "ref.wav", tmp_path / "trk.wav")
+    assert abs(shift + 0.137) <= 0.003, shift
+    assert corr > 0.5
+
+
+def test_drum_track_endpoints_validate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DRUM_PROJECTS_DIR", str(tmp_path))
+    song = tmp_path / "tmp-drum-track"
+    (song / "stems").mkdir(parents=True)
+    shutil.copy2(REAL_PROJECT / "score.json", song / "score.json")
+
+    bad = client.post("/api/songs/tmp-drum-track/drum-track", files={"file": ("notes.txt", b"hello", "text/plain")})
+    assert bad.status_code == 400
+    assert client.delete("/api/songs/tmp-drum-track/drum-track").status_code == 400
+    assert client.post("/api/songs/missing-song/drum-track", files={"file": ("d.wav", b"x", "audio/wav")}).status_code == 404

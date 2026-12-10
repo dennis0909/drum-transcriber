@@ -27,7 +27,7 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
 }
 
 MIN_WAIT_SEC: dict[str, float] = {
-    "kick": 0.065,
+    "kick": 0.035,  # fast doubles (~50 ms); Stage 3 keeps the second only with its own beater click
     "snare": 0.055,
     "hh": 0.055,
     "toms": 0.060,

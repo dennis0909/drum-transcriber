@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Disc3,
+  Drum,
   ExternalLink,
   FileDown,
   Headphones,
@@ -15,6 +16,8 @@ import {
   Plus,
   Save,
   Smartphone,
+  Undo2,
+  Upload,
   XCircle,
 } from "lucide-react";
 import {
@@ -28,10 +31,13 @@ import {
   fetchScore,
   fetchSongs,
   fetchWaveform,
+  removeDrumTrack,
   saveScore,
   saveSongOrder,
   switchSongDrumKit,
   updatePlaylist,
+  uploadDrumTrack,
+  watchJob,
 } from "./api/client";
 import { BarEditorDrawer } from "./components/BarEditorDrawer";
 import { DrumScoreView } from "./components/DrumScoreView";
@@ -44,6 +50,7 @@ import { useDeviceMode } from "./hooks/useIsMobile";
 import type {
   BarData,
   DrumKitOption,
+  JobState,
   LoopRange,
   PlaylistItem,
   RenderSystemsPayload,
@@ -108,6 +115,75 @@ function ExportMenu({ songId, compact }: { songId: string; compact: boolean }) {
   );
 }
 
+function DrumTrackControl({
+  attachedLabel,
+  job,
+  compact,
+  onUpload,
+  onRemove,
+}: {
+  attachedLabel?: string;
+  job: JobState | null;
+  compact: boolean;
+  onUpload: (file: File) => void;
+  onRemove: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  if (job && (job.status === "queued" || job.status === "running")) {
+    return (
+      <span
+        className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-violet-500/15 border border-violet-500/40 text-[11px] font-semibold text-violet-200"
+        title={job.message}
+      >
+        <Disc3 className="w-3.5 h-3.5 animate-spin" />
+        鼓軌採譜 {Math.round(job.progress * 100)}%
+      </span>
+    );
+  }
+  return (
+    <>
+      <input
+        ref={inputRef}
+        type="file"
+        accept="audio/*,.mp3,.wav,.m4a,.flac,.ogg,.opus,.aac"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) onUpload(file);
+        }}
+      />
+      {attachedLabel ? (
+        <div className="inline-flex items-center rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-[11px] font-semibold text-emerald-200">
+          <span className="inline-flex items-center gap-1 px-2.5 py-2" title={attachedLabel}>
+            <Drum className="w-3.5 h-3.5" />
+            {compact ? "鼓軌" : "原始鼓軌採譜"}
+          </span>
+          <button
+            type="button"
+            onClick={onRemove}
+            className="inline-flex items-center gap-1 px-2 py-2 border-l border-emerald-500/30 hover:text-white cursor-pointer"
+            title="改回 AI 分軌採譜"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            {!compact && "改回"}
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
+          title="上傳這首歌的原始鼓軌（鼓組分軌或鼓 bus），用乾淨的鼓重新採譜；播放與對照仍用原曲"
+        >
+          <Upload className="w-3.5 h-3.5" />
+          {compact ? "鼓軌" : "上傳原始鼓軌"}
+        </button>
+      )}
+    </>
+  );
+}
+
 export function App() {
   const { isMobileViewport, isMobileUI, layoutPref, setLayoutPref } = useDeviceMode();
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -139,6 +215,9 @@ export function App() {
   const [drumKits, setDrumKits] = useState<DrumKitOption[]>(FALLBACK_DRUM_KITS);
   const [switchingKit, setSwitchingKit] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [drumJob, setDrumJob] = useState<JobState | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedId;
 
   const notify = useCallback((msg: string, kind: Toast["kind"] = "ok") => setToast({ msg, kind }), []);
 
@@ -413,6 +492,42 @@ export function App() {
     }
   }
 
+  function followDrumJob(job: JobState, songId: string) {
+    setDrumJob(job);
+    watchJob(job.job_id, (next) => {
+      setDrumJob(next);
+      if (next.status === "done") {
+        setDrumJob(null);
+        notify(next.message);
+        setSynthRev((r) => r + 1);
+        if (selectedIdRef.current === songId) void loadSongDetails(songId);
+      } else if (next.status === "error") {
+        setDrumJob(null);
+        notify(next.error || next.message, "err");
+      }
+    });
+  }
+
+  async function handleUploadDrumTrack(file: File) {
+    if (!selectedId) return;
+    if (!window.confirm(`用「${file.name}」重新採譜會覆蓋這首歌目前的鼓譜（包含手動修改與未儲存的小節）。確定繼續？`)) return;
+    try {
+      followDrumJob(await uploadDrumTrack(selectedId, file), selectedId);
+    } catch (err) {
+      notify(errMsg(err, "上傳原始鼓軌失敗"), "err");
+    }
+  }
+
+  async function handleRemoveDrumTrack() {
+    if (!selectedId) return;
+    if (!window.confirm("改回 AI 分軌採譜？會重新產生鼓譜（覆蓋手動修改）。")) return;
+    try {
+      followDrumJob(await removeDrumTrack(selectedId), selectedId);
+    } catch (err) {
+      notify(errMsg(err, "改回 AI 分軌失敗"), "err");
+    }
+  }
+
   async function handleSwitchDrumKit(kitId: string) {
     if (!selectedId || switchingKit) return;
     if ((score?.meta.drum_kit || "black_pearl") === kitId) return;
@@ -637,6 +752,13 @@ export function App() {
                       儲存 {dirtyCount} 個修改
                     </button>
                   )}
+                  <DrumTrackControl
+                    attachedLabel={score.meta.models_used.drum_source}
+                    job={drumJob && drumJob.project_id === selectedId ? drumJob : null}
+                    compact={isMobileUI}
+                    onUpload={(file) => void handleUploadDrumTrack(file)}
+                    onRemove={() => void handleRemoveDrumTrack()}
+                  />
                   <ExportMenu songId={selectedId} compact={isMobileUI} />
                 </div>
               </header>
