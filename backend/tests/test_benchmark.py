@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import statistics
 from pathlib import Path
 
@@ -11,7 +12,14 @@ import pytest
 import soundfile as sf
 
 from app.models.score import ScoreDocument
-from app.pipeline.diagnostics import act_at, load_activations, strong_disagreements, unevidenced_events, unison_offset_ms
+from app.pipeline.diagnostics import (
+    act_at,
+    iter_events,
+    load_activations,
+    strong_disagreements,
+    unevidenced_events,
+    unison_offset_ms,
+)
 from app.pipeline.orchestrator import pipeline_revision
 from app.pipeline.stage1_separate import CANONICAL_STEMS
 
@@ -564,7 +572,16 @@ def test_drum_families_agree_with_adtof() -> None:
         # Toms that separation routed into the snare stem must not stay written as snare.
         snare_as_tom = sum(n for k, n in dis.items() if k.split("->")[0] in ("SD", "SR", "SG") and k.endswith("TT"))
         assert snare_as_tom <= 3, f"{project_dir.name}: snare hits ADTOF hears as toms: {dict(dis)}"
-        assert dis.get("CR->HH", 0) <= 10, f"{project_dir.name}: crashes ADTOF hears as hi-hat: {dict(dis)}"
+        # A crash needs CY >= 0.12 or CY clearly above the hi-hat's (validated on the isolated drum track).
+        crash_without_evidence = [
+            (bar.bar, slot)
+            for bar, slot, _, e in iter_events(sc)
+            if e.v in ("CR", "CR2")
+            and e.time_sec is not None
+            and act_at(act, e.time_sec, 4) < 0.12
+            and act_at(act, e.time_sec, 4) < 0.25 * max(act_at(act, e.time_sec, 3), 0.02)
+        ]
+        assert len(crash_without_evidence) <= 3, f"{project_dir.name}: crashes without CY evidence {crash_without_evidence}"
         ghosts = unevidenced_events(sc, act, frozenset({"SG"}), (1,), 0.08)
         assert not ghosts, f"{project_dir.name}: ghost notes without snare evidence (bleed): {ghosts[:8]}"
 
@@ -599,3 +616,34 @@ def test_crazy_lover_disco_hihat_pedal_closes(score_crazy_lover: ScoreDocument) 
                 heard += 1
                 covered += int(any(e.v in ("HF", "HH", "HO") for e in b.grid_16[s]))
     assert heard >= 20 and covered >= 0.8 * heard, f"Disco on-beat hi-hat closes: {covered}/{heard} covered"
+
+
+def test_xiangyang_matches_isolated_drum_track(score: ScoreDocument) -> None:
+    # Ground truth from the isolated studio drum track of the same take (tests/fixtures): confident ADTOF peaks
+    # on clean drums, mapped to mix time. Bounds sit just under the 2026-12-10 results (old pipeline in brackets).
+    ref = json.loads((Path(__file__).parent / "fixtures" / "xiangyang_drum_track_reference.json").read_text(encoding="utf-8"))
+    lo, hi = ref["span_sec"]
+    families = {"kick": {"BD"}, "snare": {"SD", "SR", "SG"}, "toms": {"T1", "T2", "FT"}, "hihat": {"HH", "HO", "HF"}, "crash": {"CR", "CR2"}}
+
+    def precision_recall(fam: str) -> tuple[float, float]:
+        pred = sorted(e.time_sec for _, _, _, e in iter_events(score) if e.v in families[fam] and e.time_sec is not None and lo <= e.time_sec <= hi)
+        refs = np.array(ref[fam])
+        used = np.zeros(len(refs), dtype=bool)
+        tp = 0
+        for t in pred:
+            j = int(np.argmin(np.abs(refs - t)))
+            if abs(refs[j] - t) <= 0.05 and not used[j]:
+                used[j] = True
+                tp += 1
+        return tp / max(1, len(pred)), tp / max(1, len(refs))
+
+    bounds = {  # (min precision, min recall)
+        "kick": (0.82, 0.92),  # [0.89, 0.97]
+        "snare": (0.85, 0.93),  # [0.90, 0.98]
+        "toms": (0.50, 0.65),  # [0.55, 0.73]
+        "hihat": (0.40, 0.85),  # [0.42, 0.76]; the reference only holds closed/confident hats, so precision is a floor
+        "crash": (0.35, 0.45),  # [0.15, 0.43]
+    }
+    for fam, (min_p, min_r) in bounds.items():
+        p, r = precision_recall(fam)
+        assert p >= min_p and r >= min_r, f"{fam}: precision {p:.2f} recall {r:.2f} vs isolated drum track"

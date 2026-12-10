@@ -197,3 +197,18 @@ def test_library_playlists_and_reordering(tmp_path: Path, monkeypatch: pytest.Mo
     assert client.post("/api/library/playlists", json={"name": "   "}).status_code == 400
     assert client.put("/api/library/playlists/pl_missing", json={"name": "X"}).status_code == 404
     assert client.delete("/api/library/playlists/pl_missing").status_code == 404
+
+
+def test_unicode_project_id_listed_and_served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Titles are slugified with Unicode word characters, so a CJK title yields a CJK project id.
+    if not REAL_PROJECT.exists():
+        pytest.skip("xiangyang-sen benchmark project missing")
+    monkeypatch.setenv("DRUM_PROJECTS_DIR", str(tmp_path))
+    song_id = "向陽-x-森-drum"
+    (tmp_path / song_id).mkdir()
+    shutil.copy2(REAL_PROJECT / "score.json", tmp_path / song_id / "score.json")
+
+    listed = [s["id"] for s in client.get("/api/songs").json()]
+    assert song_id in listed
+    assert client.get(f"/api/songs/{song_id}").status_code == 200
+    assert client.get("/api/songs/..%2Fescape").status_code in (400, 404)

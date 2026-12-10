@@ -39,6 +39,8 @@ TOM_REROUTE_MAX_SD = 0.45
 TOM_REROUTE_CLEAR_SD = 0.20
 TOM_REROUTE_WIRE_MARGIN_DB = 4.0
 CRASH_PROMOTE_MIN_CY = 0.12
+CRASH_RELATIVE_MIN_CY = 0.15
+CRASH_RELATIVE_MIN_RATIO = 0.25
 HF_CLOSE_MIN_HH = 0.25
 
 UPPER_CYMBAL_VOICES: frozenset[str] = frozenset({"CR2", "CR", "RC", "HH", "HO", "RD", "RB"})
@@ -1947,6 +1949,12 @@ def _fuse_cymbal_hits(
             # Sustain alone cannot tell a washy open hi-hat from a crash when the crash stem is weak.
             if is_crash and ev.at(t, "CY") < CRASH_PROMOTE_MIN_CY:
                 is_crash = False
+            # A masked crash still lifts ADTOF's CY well above the hi-hat pattern's (~0.04) even when the
+            # sustain/beat rules above do not fire (e.g. crash together with the snare).
+            if not is_crash and not (is_off_b and not is_beat1) and ev.available:
+                a_cy = ev.at(t, "CY")
+                if a_cy >= CRASH_RELATIVE_MIN_CY and a_cy >= CRASH_RELATIVE_MIN_RATIO * max(ev.at(t, "HH"), 0.02):
+                    is_crash = True
 
         if is_crash and not _has_concurrent_hit(t, emitted_crash_sorted, 0.048):
             vel = _scale_velocity(pk, hh_p90, 92, 126)

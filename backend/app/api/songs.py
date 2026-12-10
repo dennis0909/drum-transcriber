@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.api.job_manager import get_projects_root
-from app.api.library_store import load_library_state, remove_song_from_library
+from app.api.library_store import VALID_SONG_ID_RE, load_library_state, remove_song_from_library
 from app.models.score import BarData, ScoreDocument
 from app.pipeline.orchestrator import _find_source_audio, re_export_project, re_synth_project
 from app.pipeline.stage4_audio import is_valid_drum_kit, list_drum_kits
@@ -29,7 +29,7 @@ from app.pipeline.stage5_pdf import render_score_systems_payload
 
 router = APIRouter(prefix="/songs", tags=["songs"])
 
-SONG_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,80}$")
+SONG_ID_RE = VALID_SONG_ID_RE
 
 
 class SongSummary(BaseModel):

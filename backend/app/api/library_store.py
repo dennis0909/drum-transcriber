@@ -14,7 +14,8 @@ from pydantic import BaseModel, Field
 
 from app.api.job_manager import get_projects_root
 
-VALID_SONG_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,80}$")
+# Project ids are slugified titles, which keep CJK word characters (e.g. "向陽-x-森-drum").
+VALID_SONG_ID_RE = re.compile(r"^\w[\w\-]{0,80}$")
 _LIBRARY_LOCK = threading.Lock()
 
 
