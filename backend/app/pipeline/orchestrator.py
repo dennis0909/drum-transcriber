@@ -1,0 +1,226 @@
+"""Pipeline orchestrator connecting Stages 1-5 with progress callbacks and caching."""
+
+from __future__ import annotations
+
+import logging
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+from app.models.score import ScoreDocument
+from app.pipeline.stage1_separate import CANONICAL_STEMS, separate_audio
+from app.pipeline.stage2_structure import analyze_structure
+from app.pipeline.stage3_transcribe import transcribe_drums
+from app.pipeline.stage4_audio import export_audio_and_midi, normalize_drum_kit
+from app.pipeline.stage5_pdf import export_pdf
+
+logger = logging.getLogger(__name__)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+DATA_PROJECTS_DIR = PROJECT_ROOT / "data" / "projects"
+MODEL_CACHE_DIR = PROJECT_ROOT / "model_cache"
+
+ProgressCallback = Callable[[int, str, float], None]
+
+
+def _slugify_project_id(raw: str) -> str:
+    slug = re.sub(r"[^\w\-]+", "-", raw.strip().lower()).strip("-")
+    return slug or f"song-{int(time.time())}"
+
+
+def _find_source_audio(project_dir: Path) -> Path:
+    for ext in (".mp3", ".wav", ".m4a", ".flac", ".ogg", ".opus", ".aac"):
+        cand = project_dir / f"source{ext}"
+        if cand.exists():
+            return cand
+    raise FileNotFoundError(f"No source.<ext> audio file found in {project_dir}")
+
+
+def run_full_pipeline(
+    audio_path: Path,
+    title: Optional[str] = None,
+    project_id: Optional[str] = None,
+    bpm_hint: Optional[str] = None,
+    force_separate: bool = False,
+    projects_root: Path = DATA_PROJECTS_DIR,
+    model_cache_dir: Path = MODEL_CACHE_DIR,
+    progress_cb: Optional[ProgressCallback] = None,
+) -> tuple[Path, ScoreDocument]:
+    """Execute full 5-stage drum transcription pipeline and persist project artifacts."""
+    audio_path = Path(audio_path).expanduser().resolve()
+    if not audio_path.exists():
+        raise FileNotFoundError(f"Audio file not found: {audio_path}")
+
+    song_title = title or audio_path.stem
+    pid = _slugify_project_id(project_id or song_title)
+    project_dir = Path(projects_root) / pid
+    stems_dir = project_dir / "stems"
+    exports_dir = project_dir / "exports"
+    project_dir.mkdir(parents=True, exist_ok=True)
+    stems_dir.mkdir(parents=True, exist_ok=True)
+    exports_dir.mkdir(parents=True, exist_ok=True)
+
+    ext = audio_path.suffix.lower() or ".mp3"
+    source_copy = project_dir / f"source{ext}"
+    if source_copy.resolve() != audio_path:
+        shutil.copy2(str(audio_path), str(source_copy))
+
+    def _emit(stage: int) -> Optional[Callable[[str, float], None]]:
+        if not progress_cb:
+            return None
+        return lambda msg, frac: progress_cb(stage, msg, frac)
+
+    # Stage 1: Two-stage neural separation
+    stems = separate_audio(
+        source_copy,
+        stems_dir=stems_dir,
+        model_cache_dir=model_cache_dir,
+        force=force_separate,
+        progress_cb=_emit(1),
+    )
+
+    # Stage 2: Beat, Downbeat, BPM curve, Half-Time & Structure
+    meta, beat_points, sections, bar_frames = analyze_structure(
+        source_copy,
+        stems=stems,
+        title=song_title,
+        bpm_hint=bpm_hint,
+        progress_cb=_emit(2),
+    )
+
+    # Stage 3: 8+ Voice Transcription & Quantization
+    bars = transcribe_drums(
+        stems=stems,
+        bar_frames=bar_frames,
+        sections=sections,
+        beats_per_bar=meta.beats_per_bar,
+        progress_cb=_emit(3),
+        models_used_out=meta.models_used,
+    )
+
+    score = ScoreDocument(
+        meta=meta,
+        beats=beat_points,
+        sections=sections,
+        bars=bars,
+    )
+    score_path = project_dir / "score.json"
+    score_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")
+
+    # Stage 4: Drum synth, MIDI, comparison MP3s
+    audio_exports = export_audio_and_midi(
+        score=score,
+        source_audio=source_copy,
+        stems=stems,
+        exports_dir=exports_dir,
+        drum_kit=score.meta.drum_kit,
+        progress_cb=_emit(4),
+    )
+
+    # Stage 5: Vector SVG -> Chrome Headless PDF
+    pdf_path = export_pdf(
+        score=score,
+        exports_dir=exports_dir,
+        progress_cb=_emit(5),
+    )
+
+    score.exports = {
+        "pdf": str(pdf_path),
+        "html": str(exports_dir / "drum_score.html"),
+        "midi": str(audio_exports["midi"]),
+        "compare_mp3": str(audio_exports["compare_mp3"]),
+        "backing_plus_mp3": str(audio_exports["backing_plus_mp3"]),
+        "drums_synth_wav": str(audio_exports["drums_synth_wav"]),
+    }
+    score_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")
+    return project_dir, score
+
+
+def re_export_project(
+    project_dir: Path,
+    progress_cb: Optional[ProgressCallback] = None,
+) -> ScoreDocument:
+    """Re-run Stages 4-5 from an existing (possibly user-edited) score.json."""
+    project_dir = Path(project_dir).expanduser().resolve()
+    score_path = project_dir / "score.json"
+    if not score_path.exists():
+        raise FileNotFoundError(f"score.json not found in {project_dir}")
+
+    score = ScoreDocument.model_validate_json(score_path.read_text(encoding="utf-8"))
+    source_audio = _find_source_audio(project_dir)
+    stems_dir = project_dir / "stems"
+    stems = {name: stems_dir / f"{name}.wav" for name in CANONICAL_STEMS}
+    exports_dir = project_dir / "exports"
+
+    def _emit(stage: int) -> Optional[Callable[[str, float], None]]:
+        if not progress_cb:
+            return None
+        return lambda msg, frac: progress_cb(stage, msg, frac)
+
+    audio_exports = export_audio_and_midi(
+        score=score,
+        source_audio=source_audio,
+        stems=stems,
+        exports_dir=exports_dir,
+        drum_kit=score.meta.drum_kit,
+        progress_cb=_emit(4),
+    )
+    pdf_path = export_pdf(
+        score=score,
+        exports_dir=exports_dir,
+        progress_cb=_emit(5),
+    )
+
+    score.exports = {
+        "pdf": str(pdf_path),
+        "html": str(exports_dir / "drum_score.html"),
+        "midi": str(audio_exports["midi"]),
+        "compare_mp3": str(audio_exports["compare_mp3"]),
+        "backing_plus_mp3": str(audio_exports["backing_plus_mp3"]),
+        "drums_synth_wav": str(audio_exports["drums_synth_wav"]),
+    }
+    score_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")
+    return score
+
+
+def re_synth_project(
+    project_dir: Path,
+    drum_kit: str,
+    progress_cb: Optional[ProgressCallback] = None,
+) -> ScoreDocument:
+    """Re-synthesize only Stage 4 audio & MIDI using the selected drum kit."""
+    project_dir = Path(project_dir).expanduser().resolve()
+    score_path = project_dir / "score.json"
+    if not score_path.exists():
+        raise FileNotFoundError(f"score.json not found in {project_dir}")
+
+    score = ScoreDocument.model_validate_json(score_path.read_text(encoding="utf-8"))
+    source_audio = _find_source_audio(project_dir)
+    stems_dir = project_dir / "stems"
+    stems = {name: stems_dir / f"{name}.wav" for name in CANONICAL_STEMS}
+    exports_dir = project_dir / "exports"
+
+    kit_id = normalize_drum_kit(drum_kit)
+    score.meta.drum_kit = kit_id
+
+    audio_exports = export_audio_and_midi(
+        score=score,
+        source_audio=source_audio,
+        stems=stems,
+        exports_dir=exports_dir,
+        drum_kit=kit_id,
+        progress_cb=(lambda msg, frac: progress_cb(4, msg, frac)) if progress_cb else None,
+    )
+
+    score.exports.update(
+        {
+            "midi": str(audio_exports["midi"]),
+            "compare_mp3": str(audio_exports["compare_mp3"]),
+            "backing_plus_mp3": str(audio_exports["backing_plus_mp3"]),
+            "drums_synth_wav": str(audio_exports["drums_synth_wav"]),
+        }
+    )
+    score_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")
+    return score

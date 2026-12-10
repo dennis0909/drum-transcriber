@@ -1,0 +1,160 @@
+import type {
+  DrumKitOption,
+  JobState,
+  LibraryState,
+  PlaylistItem,
+  RenderSystemsPayload,
+  ScoreDocument,
+  SongSummary,
+  WaveformData,
+} from "../types/score";
+
+async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data?.detail) msg = String(data.detail);
+    } catch {
+      // ignore non-json body
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+export function fetchSongs(): Promise<SongSummary[]> {
+  return jsonFetch<SongSummary[]>("/api/songs");
+}
+
+export function fetchLibrary(): Promise<LibraryState> {
+  return jsonFetch<LibraryState>("/api/library");
+}
+
+export function saveSongOrder(songIds: string[]): Promise<LibraryState> {
+  return jsonFetch<LibraryState>("/api/library/order", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ song_ids: songIds }),
+  });
+}
+
+export function createPlaylist(name: string, songIds: string[] = []): Promise<PlaylistItem> {
+  return jsonFetch<PlaylistItem>("/api/library/playlists", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, song_ids: songIds }),
+  });
+}
+
+export function updatePlaylist(
+  playlistId: string,
+  patch: { name?: string; song_ids?: string[] }
+): Promise<PlaylistItem> {
+  return jsonFetch<PlaylistItem>(`/api/library/playlists/${encodeURIComponent(playlistId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deletePlaylist(playlistId: string): Promise<{ deleted: string }> {
+  return jsonFetch<{ deleted: string }>(`/api/library/playlists/${encodeURIComponent(playlistId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function fetchDrumKits(): Promise<DrumKitOption[]> {
+  return jsonFetch<DrumKitOption[]>("/api/songs/drum-kits");
+}
+
+export function switchSongDrumKit(songId: string, drumKit: string): Promise<ScoreDocument> {
+  return jsonFetch<ScoreDocument>(`/api/songs/${encodeURIComponent(songId)}/kit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ drum_kit: drumKit }),
+  });
+}
+
+export function fetchScore(songId: string): Promise<ScoreDocument> {
+  return jsonFetch<ScoreDocument>(`/api/songs/${encodeURIComponent(songId)}`);
+}
+
+export function deleteSong(songId: string): Promise<{ deleted: string }> {
+  return jsonFetch<{ deleted: string }>(`/api/songs/${encodeURIComponent(songId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function saveScore(songId: string, score: ScoreDocument, reexport = true): Promise<ScoreDocument> {
+  return jsonFetch<ScoreDocument>(
+    `/api/songs/${encodeURIComponent(songId)}/score?reexport=${reexport ? "true" : "false"}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(score),
+    }
+  );
+}
+
+export function fetchRenderSystems(songId: string): Promise<RenderSystemsPayload> {
+  return jsonFetch<RenderSystemsPayload>(`/api/songs/${encodeURIComponent(songId)}/render-systems`);
+}
+
+export function fetchWaveform(songId: string): Promise<WaveformData> {
+  return jsonFetch<WaveformData>(`/api/songs/${encodeURIComponent(songId)}/waveform`);
+}
+
+export function uploadAudioJob(
+  file: File,
+  title: string,
+  bpmHint: "auto" | "1x" | "2x"
+): Promise<JobState> {
+  const form = new FormData();
+  form.append("file", file);
+  if (title.trim()) form.append("title", title.trim());
+  form.append("bpm_hint", bpmHint);
+  return jsonFetch<JobState>("/api/jobs/upload", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function submitUrlJob(
+  url: string,
+  title: string,
+  bpmHint: "auto" | "1x" | "2x"
+): Promise<JobState> {
+  return jsonFetch<JobState>("/api/jobs/url", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url: url.trim(),
+      title: title.trim() || null,
+      bpm_hint: bpmHint,
+    }),
+  });
+}
+
+export type MediaTrack =
+  | "original"
+  | "drums"
+  | "no_drums"
+  | "synth"
+  | "compare_mix"
+  | "drums_ab"
+  | "backing_plus_drums";
+
+export function mediaUrl(songId: string, track: MediaTrack, rev = 0): string {
+  const base = `/api/songs/${encodeURIComponent(songId)}/media/${track}`;
+  return rev > 0 ? `${base}?v=${rev}` : base;
+}
+
+export function exportUrl(
+  songId: string,
+  kind: "pdf" | "midi" | "compare_mp3" | "backing_plus_mp3" | "html",
+  download = false
+): string {
+  return `/api/songs/${encodeURIComponent(songId)}/exports/${kind}${download ? "?download=1" : ""}`;
+}

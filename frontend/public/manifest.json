@@ -1,0 +1,10 @@
+{
+  "name": "DrumForge AI — 爵士鼓譜工作台",
+  "short_name": "DrumForge AI",
+  "description": "AI 鼓軌分離、五線爵士鼓採譜、PDF 輸出與多軌對照試聽",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "lang": "zh-Hant"
+}

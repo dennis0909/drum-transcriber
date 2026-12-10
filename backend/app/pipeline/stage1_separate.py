@@ -1,0 +1,217 @@
+"""Stage 1: Two-stage neural source separation (Demucs + MDX23C-DrumSep)."""
+
+from __future__ import annotations
+
+import gc
+import logging
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Callable, Optional
+
+import numpy as np
+import soundfile as sf
+import torch
+
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
+logger = logging.getLogger(__name__)
+
+DEMUCS_MODEL = "htdemucs_ft.yaml"
+DRUMSEP_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"
+
+CANONICAL_STEMS: tuple[str, ...] = (
+    "drums",
+    "no_drums",
+    "kick",
+    "snare",
+    "toms",
+    "hh",
+    "ride",
+    "crash",
+)
+DRUM_SUB_STEMS: tuple[str, ...] = ("kick", "snare", "toms", "hh", "ride", "crash")
+
+
+def _release_torch_memory(separator: object | None = None) -> None:
+    """Explicitly release Separator model weights and Apple Silicon MPS cache."""
+    if separator is not None:
+        del separator
+    gc.collect()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+
+
+def _resolve_output_paths(output_files: list[str], output_dir: Path) -> list[Path]:
+    resolved: list[Path] = []
+    for raw in output_files:
+        p = Path(raw)
+        if not p.is_absolute():
+            p = output_dir / p
+        resolved.append(p)
+    return resolved
+
+
+def _extract_stem_tag(path: Path) -> str:
+    """Extract stem label from audio-separator output filename, e.g. 'song_(Drums)_model.wav'."""
+    matches = re.findall(r"_\(([^)]+)\)", path.stem)
+    if matches:
+        return matches[-1].strip().lower()
+    return path.stem.lower()
+
+
+def _map_drum_sub_stem(tag: str) -> Optional[str]:
+    t = tag.lower()
+    if "kick" in t or "bombo" in t:
+        return "kick"
+    if "snare" in t or "redoblante" in t:
+        return "snare"
+    if "tom" in t:
+        return "toms"
+    if "hh" in t or "hihat" in t or "hi-hat" in t or "hi_hat" in t:
+        return "hh"
+    if "ride" in t:
+        return "ride"
+    if "crash" in t:
+        return "crash"
+    return None
+
+
+def _mix_non_drum_stems(stem_paths: list[Path], out_path: Path) -> None:
+    """Sum non-drum stems into a clip-safe backing track WAV."""
+    arrays: list[np.ndarray] = []
+    sample_rate: Optional[int] = None
+    max_len = 0
+    max_ch = 1
+
+    for p in stem_paths:
+        data, sr = sf.read(str(p), dtype="float32", always_2d=True)
+        if sample_rate is None:
+            sample_rate = sr
+        elif sr != sample_rate:
+            raise ValueError(f"Mismatched sample rates in stems: {sr} vs {sample_rate}")
+        arrays.append(data)
+        max_len = max(max_len, data.shape[0])
+        max_ch = max(max_ch, data.shape[1])
+
+    if not arrays or sample_rate is None:
+        raise RuntimeError("No non-drum stems available to mix backing track.")
+
+    mix = np.zeros((max_len, max_ch), dtype=np.float32)
+    for arr in arrays:
+        if arr.shape[1] == 1 and max_ch == 2:
+            arr = np.repeat(arr, 2, axis=1)
+        mix[: arr.shape[0], : arr.shape[1]] += arr
+
+    peak = float(np.max(np.abs(mix))) if mix.size else 0.0
+    if peak > 0.96:
+        mix *= 0.95 / peak
+
+    sf.write(str(out_path), mix, sample_rate, subtype="PCM_16")
+
+
+def separate_audio(
+    audio_path: Path,
+    stems_dir: Path,
+    model_cache_dir: Path,
+    force: bool = False,
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+) -> dict[str, Path]:
+    """Run two-stage separation (Demucs htdemucs_ft + MDX23C-DrumSep 6-stem).
+
+    Returns mapping from canonical stem name to WAV file path.
+    """
+    stems_dir = Path(stems_dir)
+    model_cache_dir = Path(model_cache_dir)
+    stems_dir.mkdir(parents=True, exist_ok=True)
+    model_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    canonical_paths = {name: stems_dir / f"{name}.wav" for name in CANONICAL_STEMS}
+    if not force and all(p.exists() and p.stat().st_size > 1024 for p in canonical_paths.values()):
+        if progress_cb:
+            progress_cb("已命中分軌快取，跳過音源分離", 1.0)
+        return canonical_paths
+
+    from audio_separator.separator import Separator
+
+    tmp_1a = stems_dir / "_tmp_1a"
+    tmp_1b = stems_dir / "_tmp_1b"
+    shutil.rmtree(tmp_1a, ignore_errors=True)
+    shutil.rmtree(tmp_1b, ignore_errors=True)
+    tmp_1a.mkdir(parents=True, exist_ok=True)
+    tmp_1b.mkdir(parents=True, exist_ok=True)
+
+    try:
+        # Stage 1A: Full mix -> Drums + No-Drums
+        if progress_cb:
+            progress_cb("Stage 1A: 正在使用 Demucs (htdemucs_ft) 分離純鼓軌...", 0.1)
+
+        sep_1a = Separator(
+            log_level=logging.WARNING,
+            model_file_dir=str(model_cache_dir),
+            output_dir=str(tmp_1a),
+            output_format="WAV",
+            use_soundfile=False,
+        )
+        sep_1a.load_model(model_filename=DEMUCS_MODEL)
+        raw_1a = sep_1a.separate(str(audio_path))
+        paths_1a = _resolve_output_paths(raw_1a, tmp_1a)
+
+        drums_src: Optional[Path] = None
+        non_drum_srcs: list[Path] = []
+        for p in paths_1a:
+            tag = _extract_stem_tag(p)
+            if tag == "drums" or "drums" in tag:
+                drums_src = p
+            else:
+                non_drum_srcs.append(p)
+
+        if drums_src is None or not drums_src.exists():
+            raise RuntimeError(f"Demucs did not produce a Drums stem: {paths_1a}")
+
+        shutil.move(str(drums_src), str(canonical_paths["drums"]))
+        if non_drum_srcs:
+            _mix_non_drum_stems(non_drum_srcs, canonical_paths["no_drums"])
+        else:
+            raise RuntimeError("Demucs did not produce non-drum stems for backing track.")
+
+        _release_torch_memory(sep_1a)
+
+        # Stage 1B: Drums -> 6 drum sub-stems
+        if progress_cb:
+            progress_cb("Stage 1B: 正在使用 MDX23C-DrumSep 細分 6 軌鼓組聲部...", 0.55)
+
+        sep_1b = Separator(
+            log_level=logging.WARNING,
+            model_file_dir=str(model_cache_dir),
+            output_dir=str(tmp_1b),
+            output_format="WAV",
+            use_soundfile=False,
+        )
+        sep_1b.load_model(model_filename=DRUMSEP_MODEL)
+        raw_1b = sep_1b.separate(str(canonical_paths["drums"]))
+        paths_1b = _resolve_output_paths(raw_1b, tmp_1b)
+
+        found_subs: set[str] = set()
+        for p in paths_1b:
+            tag = _extract_stem_tag(p)
+            mapped = _map_drum_sub_stem(tag)
+            if mapped is not None and p.exists():
+                shutil.move(str(p), str(canonical_paths[mapped]))
+                found_subs.add(mapped)
+
+        _release_torch_memory(sep_1b)
+
+        missing = [s for s in DRUM_SUB_STEMS if s not in found_subs]
+        if missing:
+            raise RuntimeError(
+                f"DrumSep did not produce all 6 required stems. Missing: {missing}, got: {paths_1b}"
+            )
+
+        if progress_cb:
+            progress_cb("Stage 1 完成：已取得純鼓軌、無鼓伴奏及 6 軌獨立鼓組", 1.0)
+        return canonical_paths
+    finally:
+        shutil.rmtree(tmp_1a, ignore_errors=True)
+        shutil.rmtree(tmp_1b, ignore_errors=True)
