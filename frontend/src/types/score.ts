@@ -172,7 +172,12 @@ export interface RenderBarBox {
   end_sec: number;
   is_tacet: boolean;
   needs_review: boolean;
+  review_reason?: string;
+  confidence?: number;
   section_code?: string | null;
+  /** Beat start times plus the bar end, paired with beat_x notehead anchors (viewBox units). */
+  beat_times?: number[];
+  beat_x?: number[];
 }
 
 export interface RenderSystemItem {

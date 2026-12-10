@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Disc3,
@@ -12,7 +13,9 @@ import {
   Monitor,
   Music,
   Plus,
+  Save,
   Smartphone,
+  XCircle,
 } from "lucide-react";
 import {
   createPlaylist,
@@ -36,6 +39,7 @@ import { IngestPanel } from "./components/IngestPanel";
 import { MultiTrackPlayer } from "./components/MultiTrackPlayer";
 import { SongLibrary } from "./components/SongLibrary";
 import { StructureTimeline } from "./components/StructureTimeline";
+import { findBarIndexAt, playbackClock } from "./hooks/playbackClock";
 import { useDeviceMode } from "./hooks/useIsMobile";
 import type {
   BarData,
@@ -54,6 +58,56 @@ const FALLBACK_DRUM_KITS: DrumKitOption[] = [
   { id: "pop_bright", name: "Pearl 清脆流行", subtitle: "亮小鼓 / 收斂延音（Disco / Pop 清晰）" },
 ];
 
+type Toast = { msg: string; kind: "ok" | "err" };
+
+function errMsg(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
+}
+
+function ExportMenu({ songId, compact }: { songId: string; compact: boolean }) {
+  const [open, setOpen] = useState(false);
+  const item =
+    "flex items-center gap-2 px-3 py-2 text-xs text-slate-200 hover:bg-slate-800 rounded-lg whitespace-nowrap";
+  return (
+    <div className="relative flex items-center gap-1.5">
+      <a
+        href={exportUrl(songId, "pdf", true)}
+        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold shadow-lg shadow-sky-500/20 transition"
+      >
+        <FileDown className="w-4 h-4" />
+        {compact ? "PDF" : "下載 PDF"}
+      </a>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
+      >
+        匯出
+        <ChevronDown className="w-3.5 h-3.5" />
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} aria-hidden="true" />
+          <div className="absolute right-0 top-full mt-1.5 z-50 min-w-[190px] p-1.5 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl" onClick={() => setOpen(false)}>
+            <a href={exportUrl(songId, "pdf", false)} target="_blank" rel="noreferrer" className={item}>
+              <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+              預覽 PDF
+            </a>
+            <a href={exportUrl(songId, "midi", true)} className={item}>
+              <Music className="w-3.5 h-3.5 text-amber-300" />
+              MIDI（含速度變化）
+            </a>
+            <a href={exportUrl(songId, "compare_mp3", true)} className={item}>
+              <Headphones className="w-3.5 h-3.5 text-emerald-300" />
+              對照 MP3（左原曲 / 右採譜）
+            </a>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function App() {
   const { isMobileViewport, isMobileUI, layoutPref, setLayoutPref } = useDeviceMode();
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -69,47 +123,51 @@ export function App() {
   const [waveform, setWaveform] = useState<WaveformData | null>(null);
   const [loadingSong, setLoadingSong] = useState(false);
 
-  const [currentTime, setCurrentTime] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [bpmMultiplier, setBpmMultiplier] = useState<1 | 2>(1);
   const [loopRange, setLoopRange] = useState<LoopRange | null>(null);
   const [seekRequest, setSeekRequest] = useState<{ sec: number; seq: number } | null>(null);
   const [playRequestSeq, setPlayRequestSeq] = useState(0);
+  const [focusedBar, setFocusedBar] = useState<number | null>(null);
+  const [scrollRequest, setScrollRequest] = useState<{ bar: number; seq: number } | null>(null);
+  const [reviewPos, setReviewPos] = useState(0);
 
   const [editingBarNum, setEditingBarNum] = useState<number | null>(null);
-  const [savingBar, setSavingBar] = useState(false);
+  const [drafts, setDrafts] = useState<Record<number, BarData>>({});
+  const [savingBars, setSavingBars] = useState(false);
   const [synthRev, setSynthRev] = useState(0);
   const [drumKits, setDrumKits] = useState<DrumKitOption[]>(FALLBACK_DRUM_KITS);
   const [switchingKit, setSwitchingKit] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
 
-  const loadSongDetails = useCallback(async (songId: string) => {
-    setLoadingSong(true);
-    setLoopRange(null);
-    setCurrentTime(0);
-    setEditingBarNum(null);
-    try {
-      const [sc, sys, wf] = await Promise.all([
-        fetchScore(songId),
-        fetchRenderSystems(songId),
-        fetchWaveform(songId),
-      ]);
-      setScore(sc);
-      setSystemsPayload(sys);
-      setWaveform(wf);
-    } catch (err) {
-      setToast(err instanceof Error ? err.message : "載入歌曲資料失敗");
-    } finally {
-      setLoadingSong(false);
-    }
-  }, []);
+  const notify = useCallback((msg: string, kind: Toast["kind"] = "ok") => setToast({ msg, kind }), []);
+
+  const loadSongDetails = useCallback(
+    async (songId: string) => {
+      setLoadingSong(true);
+      setLoopRange(null);
+      setEditingBarNum(null);
+      setDrafts({});
+      setFocusedBar(null);
+      setReviewPos(0);
+      playbackClock.set(0);
+      try {
+        const [sc, sys, wf] = await Promise.all([fetchScore(songId), fetchRenderSystems(songId), fetchWaveform(songId)]);
+        setScore(sc);
+        setSystemsPayload(sys);
+        setWaveform(wf);
+      } catch (err) {
+        notify(errMsg(err, "載入歌曲資料失敗"), "err");
+      } finally {
+        setLoadingSong(false);
+      }
+    },
+    [notify]
+  );
 
   const refreshLibrary = useCallback(
     async (preferId?: string) => {
-      const [list, lib] = await Promise.all([
-        fetchSongs(),
-        fetchLibrary().catch(() => ({ song_order: [], playlists: [] })),
-      ]);
+      const [list, lib] = await Promise.all([fetchSongs(), fetchLibrary().catch(() => ({ song_order: [], playlists: [] }))]);
       setSongs(list);
       setPlaylists(lib.playlists);
       const target = preferId ?? selectedId ?? list[0]?.id ?? null;
@@ -136,11 +194,18 @@ export function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 4000);
+    const t = window.setTimeout(() => setToast(null), toast.kind === "err" ? 6000 : 4000);
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  const dirtyCount = Object.keys(drafts).length;
+
+  function confirmDiscardDrafts(): boolean {
+    return dirtyCount === 0 || window.confirm(`有 ${dirtyCount} 個小節的修改尚未儲存，確定要放棄嗎？`);
+  }
+
   async function handleSelectSong(id: string) {
+    if (id !== selectedId && !confirmDiscardDrafts()) return;
     setShowIngest(false);
     setSelectedId(id);
     await loadSongDetails(id);
@@ -151,9 +216,7 @@ export function App() {
     await deleteSong(id);
     const nextList = await fetchSongs();
     setSongs(nextList);
-    setPlaylists((prev) =>
-      prev.map((pl) => ({ ...pl, song_ids: pl.song_ids.filter((sid) => sid !== id) }))
-    );
+    setPlaylists((prev) => prev.map((pl) => ({ ...pl, song_ids: pl.song_ids.filter((sid) => sid !== id) })));
     if (selectedId === id) {
       const nextId = nextList[0]?.id ?? null;
       setSelectedId(nextId);
@@ -166,7 +229,7 @@ export function App() {
         setShowIngest(true);
       }
     }
-    setToast(`已刪除《${title}》`);
+    notify(`已刪除《${title}》`);
   }
 
   async function handleCreatePlaylist(name: string, initialSongIds: string[] = []) {
@@ -174,9 +237,9 @@ export function App() {
       const created = await createPlaylist(name, initialSongIds);
       setPlaylists((prev) => [...prev, created]);
       setActivePlaylistId(created.id);
-      setToast(`已建立播放清單「${created.name}」`);
+      notify(`已建立播放清單「${created.name}」`);
     } catch (err) {
-      setToast(err instanceof Error ? err.message : "建立播放清單失敗");
+      notify(errMsg(err, "建立播放清單失敗"), "err");
     }
   }
 
@@ -186,10 +249,10 @@ export function App() {
     try {
       const updated = await updatePlaylist(playlistId, { name });
       setPlaylists((prev) => prev.map((pl) => (pl.id === playlistId ? updated : pl)));
-      setToast(`已更名為「${updated.name}」`);
+      notify(`已更名為「${updated.name}」`);
     } catch (err) {
       setPlaylists(prevPlaylists);
-      setToast(err instanceof Error ? err.message : "重新命名失敗");
+      notify(errMsg(err, "重新命名失敗"), "err");
     }
   }
 
@@ -199,23 +262,21 @@ export function App() {
       await deletePlaylist(playlistId);
       setPlaylists((prev) => prev.filter((pl) => pl.id !== playlistId));
       if (activePlaylistId === playlistId) setActivePlaylistId(null);
-      setToast(`已刪除播放清單「${name}」`);
+      notify(`已刪除播放清單「${name}」`);
     } catch (err) {
-      setToast(err instanceof Error ? err.message : "刪除播放清單失敗");
+      notify(errMsg(err, "刪除播放清單失敗"), "err");
     }
   }
 
   async function handleUpdatePlaylistSongs(playlistId: string, songIds: string[]) {
     const prevPlaylists = playlists;
-    setPlaylists((prev) =>
-      prev.map((pl) => (pl.id === playlistId ? { ...pl, song_ids: songIds } : pl))
-    );
+    setPlaylists((prev) => prev.map((pl) => (pl.id === playlistId ? { ...pl, song_ids: songIds } : pl)));
     try {
       const updated = await updatePlaylist(playlistId, { song_ids: songIds });
       setPlaylists((prev) => prev.map((pl) => (pl.id === playlistId ? updated : pl)));
     } catch (err) {
       setPlaylists(prevPlaylists);
-      setToast(err instanceof Error ? err.message : "更新播放清單失敗");
+      notify(errMsg(err, "更新播放清單失敗"), "err");
     }
   }
 
@@ -243,44 +304,112 @@ export function App() {
       await saveSongOrder(orderedSongIds);
     } catch (err) {
       setSongs(prevSongs);
-      setToast(err instanceof Error ? err.message : "儲存曲目順序失敗");
+      notify(errMsg(err, "儲存曲目順序失敗"), "err");
     }
   }
 
-  function handleSeek(sec: number) {
+  const seekTo = useCallback((sec: number) => {
     setSeekRequest((prev) => ({ sec, seq: (prev?.seq ?? 0) + 1 }));
-    setCurrentTime(sec);
+    playbackClock.set(sec);
+  }, []);
+
+  const handleLoopBar = useCallback(
+    (bar: BarData, slow: boolean) => {
+      setLoopRange({ startBar: bar.bar, endBar: bar.bar, startSec: bar.start_sec, endSec: bar.end_sec });
+      setFocusedBar(bar.bar);
+      if (slow) setPlaybackRate(0.6);
+      seekTo(bar.start_sec);
+      setPlayRequestSeq((s) => s + 1);
+    },
+    [seekTo]
+  );
+
+  const barsByNum = useMemo(() => new Map((score?.bars ?? []).map((b) => [b.bar, b])), [score]);
+  const reviewBars = useMemo(() => (score?.bars ?? []).filter((b) => b.needs_review), [score]);
+
+  const handleSelectBar = useCallback(
+    (barNum: number, extendLoop: boolean) => {
+      if (extendLoop) {
+        const anchor = loopRange?.startBar ?? focusedBar ?? barNum;
+        const lo = barsByNum.get(Math.min(anchor, barNum));
+        const hi = barsByNum.get(Math.max(anchor, barNum));
+        if (lo && hi) setLoopRange({ startBar: lo.bar, endBar: hi.bar, startSec: lo.start_sec, endSec: hi.end_sec });
+      }
+      setFocusedBar(barNum);
+    },
+    [loopRange, focusedBar, barsByNum]
+  );
+
+  const goToBar = useCallback(
+    (barNum: number) => {
+      const bar = barsByNum.get(barNum);
+      if (!bar) return;
+      setFocusedBar(barNum);
+      seekTo(bar.start_sec);
+      setScrollRequest((prev) => ({ bar: barNum, seq: (prev?.seq ?? 0) + 1 }));
+    },
+    [barsByNum, seekTo]
+  );
+
+  const openEditor = useCallback(
+    (barNum: number) => {
+      setEditingBarNum(barNum);
+      setFocusedBar(barNum);
+      setScrollRequest((prev) => ({ bar: barNum, seq: (prev?.seq ?? 0) + 1 }));
+    },
+    []
+  );
+
+  const stepReview = useCallback(
+    (dir: 1 | -1) => {
+      if (!reviewBars.length) return;
+      let pos = reviewPos;
+      if (pos === 0) {
+        const nowBar = score ? score.bars[Math.max(0, findBarIndexAt(score.bars, playbackClock.get()))]?.bar ?? 0 : 0;
+        const idx = dir === 1 ? reviewBars.findIndex((b) => b.bar >= nowBar) : -1;
+        pos = dir === 1 ? (idx >= 0 ? idx + 1 : 1) : reviewBars.length;
+      } else {
+        pos = ((pos - 1 + dir + reviewBars.length) % reviewBars.length) + 1;
+      }
+      setReviewPos(pos);
+      goToBar(reviewBars[pos - 1].bar);
+    },
+    [reviewBars, reviewPos, score, goToBar]
+  );
+
+  function currentBarNum(): number | null {
+    if (focusedBar !== null) return focusedBar;
+    if (!score) return null;
+    const idx = findBarIndexAt(score.bars, playbackClock.get());
+    return idx >= 0 ? score.bars[idx].bar : null;
   }
 
-  function handleLoopBar(bar: BarData) {
-    setLoopRange({
-      startBar: bar.bar,
-      endBar: bar.bar,
-      startSec: bar.start_sec,
-      endSec: bar.end_sec,
-    });
-    setPlaybackRate(0.6);
-    setSeekRequest((prev) => ({ sec: bar.start_sec, seq: (prev?.seq ?? 0) + 1 }));
-    setPlayRequestSeq((s) => s + 1);
+  const handleDraftChange = useCallback((updated: BarData) => {
+    setDrafts((prev) => ({ ...prev, [updated.bar]: updated }));
+  }, []);
+
+  function handleEditorNavigate(delta: -1 | 1) {
+    if (!score || editingBarNum === null) return;
+    const next = Math.min(score.bars.length, Math.max(1, editingBarNum + delta));
+    openEditor(next);
   }
 
-  async function handleSaveBar(updatedBar: BarData) {
-    if (!score || !selectedId) return;
-    setSavingBar(true);
+  async function handleSaveAll() {
+    if (!score || !selectedId || dirtyCount === 0) return;
+    setSavingBars(true);
     try {
-      const nextBars = score.bars.map((b) => (b.bar === updatedBar.bar ? updatedBar : b));
-      const nextScore: ScoreDocument = { ...score, bars: nextBars };
-      const saved = await saveScore(selectedId, nextScore, true);
+      const nextBars = score.bars.map((b) => (drafts[b.bar] ? { ...drafts[b.bar], needs_review: false, review_reason: "" } : b));
+      const saved = await saveScore(selectedId, { ...score, bars: nextBars }, true);
       const nextSys = await fetchRenderSystems(selectedId);
       setScore(saved);
       setSystemsPayload(nextSys);
       setSynthRev((r) => r + 1);
-      setEditingBarNum(null);
-      setToast(`第 ${updatedBar.bar} 小節已儲存，試聽音軌與 PDF/MIDI 已同步更新！`);
+      setDrafts({});
+      notify(`已儲存 ${dirtyCount} 個小節，試聽音軌、MIDI 與 PDF 已更新`);
     } catch (err) {
-      setToast(err instanceof Error ? err.message : "儲存失敗");
+      notify(errMsg(err, "儲存失敗"), "err");
     } finally {
-      setSavingBar(false);
+      setSavingBars(false);
     }
   }
 
@@ -290,24 +419,72 @@ export function App() {
     setSwitchingKit(true);
     try {
       const updated = await switchSongDrumKit(selectedId, kitId);
-      setScore(updated);
+      setScore((prev) => (prev ? { ...prev, meta: updated.meta, exports: updated.exports } : updated));
       setSynthRev((r) => r + 1);
-      const kitName = drumKits.find((k) => k.id === kitId)?.name ?? kitId;
-      setToast(`已切換為「${kitName}」真實鼓組音色！`);
+      notify(`已切換為「${drumKits.find((k) => k.id === kitId)?.name ?? kitId}」鼓組音色`);
     } catch (err) {
-      setToast(err instanceof Error ? err.message : "切換鼓組音色失敗");
+      notify(errMsg(err, "切換鼓組音色失敗"), "err");
     } finally {
       setSwitchingKit(false);
     }
   }
 
-  const editingBar = score?.bars.find((b) => b.bar === editingBarNum) ?? null;
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!score || showIngest) return;
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "j" || key === "k") {
+        e.preventDefault();
+        stepReview(key === "j" ? 1 : -1);
+      } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        const delta = e.key === "ArrowRight" ? 1 : -1;
+        if (editingBarNum !== null) {
+          handleEditorNavigate(delta);
+        } else {
+          const cur = currentBarNum() ?? 1;
+          goToBar(Math.min(score.bars.length, Math.max(1, cur + delta)));
+        }
+      } else if (key === "l") {
+        const n = currentBarNum();
+        const bar = n !== null ? barsByNum.get(n) : undefined;
+        if (bar) handleLoopBar(bar, false);
+      } else if (key === "e") {
+        const n = currentBarNum();
+        if (n !== null && !barsByNum.get(n)?.is_tacet) openEditor(n);
+      } else if (e.key === "Escape") {
+        if (editingBarNum !== null) setEditingBarNum(null);
+        else if (loopRange) setLoopRange(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  const editingBar = editingBarNum !== null ? drafts[editingBarNum] ?? barsByNum.get(editingBarNum) ?? null : null;
+  const dirtyBars = useMemo(() => new Set(Object.keys(drafts).map(Number)), [drafts]);
   const activePlaylist = playlists.find((p) => p.id === activePlaylistId) ?? null;
   const songIdsSet = new Set(songs.map((s) => s.id));
-  const activeQueueIds = activePlaylist
-    ? activePlaylist.song_ids.filter((id) => songIdsSet.has(id))
-    : songs.map((s) => s.id);
+  const activeQueueIds = activePlaylist ? activePlaylist.song_ids.filter((id) => songIdsSet.has(id)) : songs.map((s) => s.id);
   const queueIndex = selectedId ? activeQueueIds.indexOf(selectedId) : -1;
+  const showWorkbench = !showIngest && !!selectedId && !!score && !loadingSong;
+
+  const editorPanel = editingBar && score && (
+    <BarEditorDrawer
+      bar={editingBar}
+      beatsPerBar={score.meta.beats_per_bar ?? 4}
+      dirtyCount={dirtyCount}
+      saving={savingBars}
+      isMobile={isMobileUI}
+      onChange={handleDraftChange}
+      onNavigate={handleEditorNavigate}
+      onClose={() => setEditingBarNum(null)}
+      onLoopThisBar={(b) => handleLoopBar(b, true)}
+      onSaveAll={handleSaveAll}
+    />
+  );
 
   return (
     <div className="h-[100dvh] w-screen overflow-hidden flex bg-[#0b1120] text-slate-100">
@@ -331,9 +508,9 @@ export function App() {
         onDelete={(id, title) => void handleDeleteSong(id, title)}
       />
 
-      <main className="flex-1 min-w-0 h-full overflow-y-auto overflow-x-hidden relative">
+      <main className="flex-1 min-w-0 h-full flex flex-col relative">
         {isMobileUI && (
-          <div className="sticky top-0 z-30 bg-[#0d1526]/95 backdrop-blur-md border-b border-slate-800 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 flex items-center justify-between gap-2">
+          <div className="shrink-0 z-30 bg-[#0d1526]/95 backdrop-blur-md border-b border-slate-800 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setLibraryOpen(true)}
@@ -342,18 +519,14 @@ export function App() {
               <Menu className="w-4 h-4 text-sky-400" />
               <span>曲庫</span>
             </button>
-
             <div className="min-w-0 flex-1 text-center px-1">
-              <div className="text-xs font-bold text-white truncate">
-                {showIngest || !score ? "DrumForge AI" : score.meta.title}
-              </div>
+              <div className="text-xs font-bold text-white truncate">{showIngest || !score ? "DrumForge AI" : score.meta.title}</div>
               {!showIngest && score && (
                 <div className="text-[10px] font-mono text-sky-300">
-                  ♩ = {(score.meta.primary_bpm * bpmMultiplier).toFixed(1)} BPM · {score.meta.total_bars} bars
+                  ♩ = {(score.meta.primary_bpm * bpmMultiplier).toFixed(1)} · {score.meta.total_bars} bars
                 </div>
               )}
             </div>
-
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
@@ -367,9 +540,7 @@ export function App() {
                 type="button"
                 onClick={() => setShowIngest((v) => !v)}
                 className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                  showIngest
-                    ? "bg-slate-700 text-slate-100"
-                    : "bg-sky-500 text-slate-950 shadow shadow-sky-500/20"
+                  showIngest ? "bg-slate-700 text-slate-100" : "bg-sky-500 text-slate-950 shadow shadow-sky-500/20"
                 }`}
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -392,186 +563,163 @@ export function App() {
           </div>
         )}
 
-        {showIngest || !selectedId ? (
-          <IngestPanel
-            onJobCompleted={(projectId) => {
-              setToast("新歌曲鼓譜分析完成！");
-              void refreshLibrary(projectId);
-            }}
-          />
-        ) : loadingSong || !score ? (
-          <div className="h-full flex items-center justify-center text-sm text-slate-400 gap-2">
-            <Disc3 className="w-5 h-5 animate-spin text-sky-400" />
-            正在載入鼓譜與多軌音訊...
-          </div>
-        ) : (
-          <div
-            className={
-              isMobileUI
-                ? "w-full px-3 pt-3 pb-28 space-y-3"
-                : "max-w-7xl mx-auto p-5 space-y-4"
-            }
-          >
-            {/* Song Workbench Header */}
-            <header className="bg-slate-900/80 border border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-lg sm:text-xl font-bold text-white truncate max-w-full">
-                    {score.meta.title}
-                  </h1>
-                  <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-mono text-xs font-bold">
-                    ♩ = {(score.meta.primary_bpm * bpmMultiplier).toFixed(1)} BPM
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-mono text-xs">
-                    {score.meta.time_signature} · {score.meta.total_bars} 小節 ({score.meta.active_drum_bars} 演奏)
-                  </span>
-                </div>
-                <div className="text-xs text-slate-400 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span>自然速度曲線：{(score.meta.bpm_range[0] * bpmMultiplier).toFixed(1)} – {(score.meta.bpm_range[1] * bpmMultiplier).toFixed(1)} BPM</span>
-                  <span className="hidden sm:inline">•</span>
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+          {showIngest || !selectedId ? (
+            <IngestPanel
+              onJobCompleted={(projectId) => {
+                notify("新歌曲鼓譜分析完成！");
+                void refreshLibrary(projectId);
+              }}
+            />
+          ) : !showWorkbench || !score ? (
+            <div className="h-full flex items-center justify-center text-sm text-slate-400 gap-2">
+              <Disc3 className="w-5 h-5 animate-spin text-sky-400" />
+              正在載入鼓譜與多軌音訊...
+            </div>
+          ) : (
+            <div className={isMobileUI ? "w-full px-3 pt-3 pb-28 space-y-3" : "max-w-7xl mx-auto px-5 py-4 space-y-3"}>
+              <header className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex flex-wrap items-center gap-2">
+                  {!isMobileUI && <h1 className="text-lg font-bold text-white truncate max-w-full">{score.meta.title}</h1>}
                   <button
                     type="button"
                     onClick={() => setBpmMultiplier((m) => (m === 1 ? 2 : 1))}
-                    className="text-sky-400 hover:text-sky-300 underline underline-offset-2 cursor-pointer"
+                    className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-mono text-xs font-bold cursor-pointer hover:bg-sky-500/25"
+                    title={`自然速度 ${(score.meta.bpm_range[0] * bpmMultiplier).toFixed(1)}–${(score.meta.bpm_range[1] * bpmMultiplier).toFixed(1)} BPM · 點擊切換 ${bpmMultiplier === 1 ? "2x" : "1x"} 顯示`}
                   >
-                    切換為 {bpmMultiplier === 1 ? `2x (${score.meta.double_time_bpm.toFixed(1)})` : `1x (${score.meta.primary_bpm.toFixed(1)})`} 顯示
+                    ♩ = {(score.meta.primary_bpm * bpmMultiplier).toFixed(1)}
+                    {bpmMultiplier === 2 ? " (2x)" : ""}
                   </button>
+                  <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-mono text-xs">
+                    {score.meta.time_signature} · {score.meta.total_bars} 小節
+                  </span>
                   {queueIndex >= 0 && activeQueueIds.length > 1 && (
-                    <>
-                      <span className="hidden sm:inline">•</span>
-                      <div className="inline-flex items-center gap-1 rounded-full bg-slate-800/90 border border-slate-700 px-2 py-0.5 text-[11px]">
-                        {activePlaylist && (
-                          <span className="inline-flex items-center gap-1 text-amber-300 font-semibold pr-1 border-r border-slate-700">
-                            <ListMusic className="w-3 h-3" />
-                            <span className="max-w-[90px] truncate">{activePlaylist.name}</span>
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          disabled={queueIndex === 0}
-                          onClick={() => void handleSelectSong(activeQueueIds[queueIndex - 1])}
-                          className="inline-flex items-center gap-0.5 px-1 text-slate-200 hover:text-sky-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                          title="上一首"
-                        >
-                          <ChevronLeft className="w-3.5 h-3.5" />
-                          <span>上一首</span>
-                        </button>
-                        <span className="font-mono text-slate-400 px-1">
-                          {queueIndex + 1}/{activeQueueIds.length}
+                    <div className="inline-flex items-center gap-1 rounded-full bg-slate-800/90 border border-slate-700 px-1.5 py-0.5 text-[11px]">
+                      {activePlaylist && (
+                        <span className="inline-flex items-center gap-1 text-amber-300 font-semibold pr-1 border-r border-slate-700">
+                          <ListMusic className="w-3 h-3" />
+                          <span className="max-w-[90px] truncate">{activePlaylist.name}</span>
                         </span>
-                        <button
-                          type="button"
-                          disabled={queueIndex === activeQueueIds.length - 1}
-                          onClick={() => void handleSelectSong(activeQueueIds[queueIndex + 1])}
-                          className="inline-flex items-center gap-0.5 px-1 text-slate-200 hover:text-sky-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                          title="下一首"
-                        >
-                          <span>下一首</span>
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </>
+                      )}
+                      <button
+                        type="button"
+                        disabled={queueIndex === 0}
+                        onClick={() => void handleSelectSong(activeQueueIds[queueIndex - 1])}
+                        className="px-0.5 text-slate-200 hover:text-sky-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                        title="上一首"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="font-mono text-slate-400">
+                        {queueIndex + 1}/{activeQueueIds.length}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={queueIndex === activeQueueIds.length - 1}
+                        onClick={() => void handleSelectSong(activeQueueIds[queueIndex + 1])}
+                        className="px-0.5 text-slate-200 hover:text-sky-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                        title="下一首"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   )}
                 </div>
-              </div>
+                <div className="flex items-center gap-2">
+                  {dirtyCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={savingBars}
+                      onClick={() => void handleSaveAll()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                    >
+                      {savingBars ? <Disc3 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                      儲存 {dirtyCount} 個修改
+                    </button>
+                  )}
+                  <ExportMenu songId={selectedId} compact={isMobileUI} />
+                </div>
+              </header>
 
-              {/* Export & Download Buttons */}
-              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
-                <a
-                  href={exportUrl(selectedId, "pdf", false)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  預覽 PDF
-                </a>
-                <a
-                  href={exportUrl(selectedId, "pdf", true)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold shadow-lg shadow-sky-500/20 transition"
-                >
-                  <FileDown className="w-4 h-4" />
-                  下載 PDF 鼓譜
-                </a>
-                <a
-                  href={exportUrl(selectedId, "midi", true)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
-                >
-                  <Music className="w-3.5 h-3.5 text-amber-300" />
-                  MIDI
-                </a>
-                <a
-                  href={exportUrl(selectedId, "compare_mp3", true)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
-                >
-                  <Headphones className="w-3.5 h-3.5 text-emerald-300" />
-                  對照 MP3
-                </a>
-              </div>
-            </header>
+              <StructureTimeline
+                score={score}
+                waveform={waveform}
+                loopRange={loopRange}
+                bpmMultiplier={bpmMultiplier}
+                isMobile={isMobileUI}
+                review={{
+                  position: reviewPos,
+                  total: reviewBars.length,
+                  onPrev: () => stepReview(-1),
+                  onNext: () => stepReview(1),
+                }}
+                onSeek={seekTo}
+              />
 
-            <StructureTimeline
-              score={score}
-              waveform={waveform}
-              currentTime={currentTime}
-              loopRange={loopRange}
-              bpmMultiplier={bpmMultiplier}
-              isMobile={isMobileUI}
-              onSeek={handleSeek}
-              onLoopBar={handleLoopBar}
-            />
+              <DrumScoreView
+                score={score}
+                systemsPayload={systemsPayload}
+                loopRange={loopRange}
+                focusedBar={focusedBar}
+                dirtyBars={dirtyBars}
+                isMobile={isMobileUI}
+                scrollRequest={scrollRequest}
+                onSelectBar={handleSelectBar}
+                onSeek={seekTo}
+                onLoopBar={handleLoopBar}
+                onEditBar={openEditor}
+              />
 
-            <MultiTrackPlayer
-              songId={selectedId}
-              score={score}
-              synthRev={synthRev}
-              drumKits={drumKits}
-              activeDrumKit={score.meta.drum_kit || "black_pearl"}
-              switchingKit={switchingKit}
-              onSwitchDrumKit={(kitId) => void handleSwitchDrumKit(kitId)}
-              loopRange={loopRange}
-              playbackRate={playbackRate}
-              isMobile={isMobileUI}
-              onPlaybackRateChange={setPlaybackRate}
-              onTimeUpdate={setCurrentTime}
-              onClearLoop={() => setLoopRange(null)}
-              seekRequest={seekRequest}
-              playRequestSeq={playRequestSeq}
-            />
+              {!isMobileUI && (
+                <p className="text-[11px] text-slate-500 pb-2">
+                  快捷鍵：Space 播放/暫停 · ←/→ 上/下一小節 · J/K 下/上一個待覆核 · L 循環小節 · E 編輯 · Shift+點擊延伸循環 · Esc 關閉
+                </p>
+              )}
+            </div>
+          )}
+        </div>
 
-            <DrumScoreView
-              score={score}
-              systemsPayload={systemsPayload}
-              currentTime={currentTime}
-              loopRange={loopRange}
-              selectedBar={editingBarNum}
-              isMobile={isMobileUI}
-              onSeek={handleSeek}
-              onLoopBar={handleLoopBar}
-              onEditBar={(bn) => setEditingBarNum(bn)}
-            />
+        {showWorkbench && !isMobileUI && editorPanel && (
+          <div className="shrink-0 h-[44vh] min-h-[280px] border-t border-slate-700 shadow-[0_-10px_30px_rgba(0,0,0,0.45)]">
+            {editorPanel}
           </div>
+        )}
+
+        {showWorkbench && score && selectedId && (
+          <MultiTrackPlayer
+            songId={selectedId}
+            score={score}
+            synthRev={synthRev}
+            drumKits={drumKits}
+            activeDrumKit={score.meta.drum_kit || "black_pearl"}
+            switchingKit={switchingKit}
+            onSwitchDrumKit={(kitId) => void handleSwitchDrumKit(kitId)}
+            loopRange={loopRange}
+            playbackRate={playbackRate}
+            isMobile={isMobileUI}
+            onPlaybackRateChange={setPlaybackRate}
+            onClearLoop={() => setLoopRange(null)}
+            seekRequest={seekRequest}
+            playRequestSeq={playRequestSeq}
+          />
         )}
       </main>
 
-      <BarEditorDrawer
-        bar={editingBar}
-        beatsPerBar={score?.meta.beats_per_bar ?? 4}
-        saving={savingBar}
-        isMobile={isMobileUI}
-        onClose={() => setEditingBarNum(null)}
-        onLoopThisBar={handleLoopBar}
-        onSaveBar={handleSaveBar}
-      />
+      {showWorkbench && isMobileUI && editorPanel}
 
       {toast && (
         <div
-          className={`fixed z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 border border-emerald-500/50 text-emerald-200 text-xs font-semibold shadow-2xl ${
-            isMobileUI ? "bottom-24 inset-x-3 justify-center" : "bottom-5 right-5"
-          }`}
+          className={`fixed z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 border text-xs font-semibold shadow-2xl ${
+            toast.kind === "err" ? "border-rose-500/60 text-rose-200" : "border-emerald-500/50 text-emerald-200"
+          } ${isMobileUI ? "bottom-24 inset-x-3 justify-center" : "bottom-20 right-5"}`}
+          role={toast.kind === "err" ? "alert" : "status"}
         >
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{toast}</span>
+          {toast.kind === "err" ? (
+            <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          )}
+          <span>{toast.msg}</span>
         </div>
       )}
     </div>

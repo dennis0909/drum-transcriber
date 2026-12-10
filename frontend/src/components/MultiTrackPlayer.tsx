@@ -1,9 +1,25 @@
 import { useEffect, useRef, useState } from "react";
-import { Disc3, Loader2, Pause, Play, Repeat, SlidersHorizontal, Square, Volume2, X } from "lucide-react";
+import {
+  Bell,
+  Disc3,
+  Loader2,
+  Pause,
+  Play,
+  Repeat,
+  SlidersHorizontal,
+  Square,
+  Timer,
+  TrendingUp,
+  Volume2,
+  X,
+} from "lucide-react";
 import { mediaUrl, type MediaTrack } from "../api/client";
+import { findBarIndexAt, playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
 import type { DrumKitOption, LoopRange, ScoreDocument } from "../types/score";
 
 const SPEED_OPTIONS = [0.5, 0.6, 0.75, 1.0];
+const METRO_LOOKAHEAD_SEC = 0.12;
+const TRAINER_STEP = 0.05;
 
 type TrackKey = "original" | "drums" | "no_drums" | "synth";
 type MixerChannelKey = TrackKey | "metronome";
@@ -32,7 +48,6 @@ interface MultiTrackPlayerProps {
   playbackRate: number;
   isMobile?: boolean;
   onPlaybackRateChange: (rate: number) => void;
-  onTimeUpdate: (sec: number) => void;
   onClearLoop: () => void;
   seekRequest: { sec: number; seq: number } | null;
   playRequestSeq: number;
@@ -42,17 +57,17 @@ const PRESET_SPECS: Record<
   PresetMode,
   {
     label: string;
+    short: string;
     track: MediaTrack;
     usesSynth: boolean;
-    buttonTone: string;
     channels: Partial<Record<TrackKey, { volume: number; pan: number }>>;
   }
 > = {
   lr_split: {
     label: "左原曲 / 右採譜",
+    short: "左右對照",
     track: "compare_mix",
     usesSynth: true,
-    buttonTone: "text-slate-200",
     channels: {
       original: { volume: 0.78, pan: -0.85 },
       synth: { volume: 0.95, pan: 0.85 },
@@ -60,9 +75,9 @@ const PRESET_SPECS: Record<
   },
   drums_ab: {
     label: "純鼓 vs 採譜 A/B",
+    short: "純鼓 A/B",
     track: "drums_ab",
     usesSynth: true,
-    buttonTone: "text-amber-200",
     channels: {
       drums: { volume: 0.85, pan: -0.7 },
       synth: { volume: 0.95, pan: 0.7 },
@@ -70,9 +85,9 @@ const PRESET_SPECS: Record<
   },
   backing_synth: {
     label: "無鼓伴奏 + 採譜鼓",
+    short: "伴奏+採譜",
     track: "backing_plus_drums",
     usesSynth: true,
-    buttonTone: "text-emerald-200",
     channels: {
       no_drums: { volume: 0.82, pan: 0.0 },
       synth: { volume: 0.95, pan: 0.0 },
@@ -80,18 +95,18 @@ const PRESET_SPECS: Record<
   },
   original_only: {
     label: "僅原曲",
+    short: "原曲",
     track: "original",
     usesSynth: false,
-    buttonTone: "text-slate-200",
     channels: {
       original: { volume: 0.95, pan: 0.0 },
     },
   },
   synth_only: {
     label: "僅採譜鼓",
+    short: "採譜鼓",
     track: "synth",
     usesSynth: true,
-    buttonTone: "text-sky-200",
     channels: {
       synth: { volume: 0.95, pan: 0.0 },
     },
@@ -142,6 +157,42 @@ function fmtClock(sec: number): string {
   return `${m}:${s}`;
 }
 
+function firstBeatAtOrAfter(beats: ScoreDocument["beats"], sec: number): number {
+  const idx = beats.findIndex((b) => b.time_sec >= sec - 0.001);
+  return idx < 0 ? beats.length : idx;
+}
+
+/** Clock + bar/beat readout; re-renders ~10x per second instead of every frame. */
+function TransportReadout({ score, compact, busy }: { score: ScoreDocument; compact: boolean; busy: boolean }) {
+  const tenths = usePlaybackSelector((sec) => Math.floor(sec * 10));
+  const barBeat = usePlaybackSelector((sec) => {
+    const idx = findBarIndexAt(score.bars, sec);
+    if (idx < 0) return "";
+    const bar = score.bars[idx];
+    let beat = 1;
+    bar.beat_times.forEach((t, k) => {
+      if (sec + 0.02 >= t) beat = k + 1;
+    });
+    return `${bar.bar}·${beat}`;
+  });
+  const [barNum, beatNum] = barBeat ? barBeat.split("·") : ["1", "1"];
+  if (compact) {
+    return (
+      <div className="min-w-0 pl-0.5">
+        <div className="text-[11px] font-mono font-bold text-white leading-tight tabular-nums">{fmtClock(tenths / 10)}</div>
+        <div className="text-[10px] font-mono text-sky-300 truncate">{busy ? "同步載入中..." : `Bar ${barNum}·B${beatNum}`}</div>
+      </div>
+    );
+  }
+  return (
+    <div className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 font-mono text-xs flex items-center gap-3 tabular-nums">
+      <span className="text-white font-bold">{fmtClock(tenths / 10)}</span>
+      <span className="text-slate-600">|</span>
+      <span className="text-sky-300 font-semibold">{busy ? "同步載入中..." : `Bar ${barNum} · Beat ${beatNum}`}</span>
+    </div>
+  );
+}
+
 export function MultiTrackPlayer({
   songId,
   score,
@@ -154,7 +205,6 @@ export function MultiTrackPlayer({
   playbackRate,
   isMobile = false,
   onPlaybackRateChange,
-  onTimeUpdate,
   onClearLoop,
   seekRequest,
   playRequestSeq,
@@ -163,8 +213,10 @@ export function MultiTrackPlayer({
   const [channels, setChannels] = useState<ChannelConfig[]>(() => channelsForPreset("lr_split"));
   const [isPlaying, setIsPlaying] = useState(false);
   const [loadingCustom, setLoadingCustom] = useState(false);
-  const [displayTime, setDisplayTime] = useState(0);
-  const [mixerSheetOpen, setMixerSheetOpen] = useState(false);
+  const [mixerOpen, setMixerOpen] = useState(false);
+  const [countIn, setCountIn] = useState(false);
+  const [countingIn, setCountingIn] = useState(false);
+  const [trainer, setTrainer] = useState(false);
 
   const singleAudioRef = useRef<HTMLAudioElement | null>(null);
   const loadedSrcRef = useRef<string>("");
@@ -185,7 +237,8 @@ export function MultiTrackPlayer({
   const playSessionRef = useRef<number>(0);
 
   const rafRef = useRef<number | null>(null);
-  const lastBeatIdxRef = useRef<number>(-1);
+  const nextBeatIdxRef = useRef<number>(0);
+  const countInTimerRef = useRef<number | null>(null);
 
   const channelsRef = useRef(channels);
   channelsRef.current = channels;
@@ -199,14 +252,18 @@ export function MultiTrackPlayer({
   playbackRateRef.current = playbackRate;
   const durationRef = useRef(score.meta.duration_sec);
   durationRef.current = score.meta.duration_sec;
-  const scoreBeatsRef = useRef(score.beats);
-  scoreBeatsRef.current = score.beats;
-  const onTimeUpdateRef = useRef(onTimeUpdate);
-  onTimeUpdateRef.current = onTimeUpdate;
+  const scoreRef = useRef(score);
+  scoreRef.current = score;
   const songIdRef = useRef(songId);
   songIdRef.current = songId;
   const synthRevRef = useRef(synthRev);
   synthRevRef.current = synthRev;
+  const countInRef = useRef(countIn);
+  countInRef.current = countIn;
+  const trainerRef = useRef(trainer);
+  trainerRef.current = trainer;
+  const onRateChangeRef = useRef(onPlaybackRateChange);
+  onRateChangeRef.current = onPlaybackRateChange;
 
   function ensureAudioContext(): AudioContext {
     if (!audioCtxRef.current) {
@@ -407,7 +464,7 @@ export function MultiTrackPlayer({
       }
 
       customAnchorRef.current = { ctxTime: startAt, offsetSec: clamped, rate };
-      lastBeatIdxRef.current = scoreBeatsRef.current.findIndex((b) => b.time_sec >= clamped) - 1;
+      nextBeatIdxRef.current = firstBeatAtOrAfter(scoreRef.current.beats, clamped);
       isPlayingRef.current = true;
       setIsPlaying(true);
     } finally {
@@ -417,11 +474,19 @@ export function MultiTrackPlayer({
     }
   }
 
-  // Cleanup Web Audio on unmount
+  function cancelCountIn() {
+    if (countInTimerRef.current !== null) {
+      window.clearTimeout(countInTimerRef.current);
+      countInTimerRef.current = null;
+    }
+    setCountingIn(false);
+  }
+
   useEffect(() => {
     return () => {
       playSessionRef.current++;
       stopCustomSources();
+      if (countInTimerRef.current !== null) window.clearTimeout(countInTimerRef.current);
       audioCtxRef.current?.close().catch(() => {});
     };
   }, []);
@@ -433,24 +498,21 @@ export function MultiTrackPlayer({
 
     playSessionRef.current++;
     stopCustomSources();
+    cancelCountIn();
     buffersRef.current.clear();
     loadedSrcRef.current = "";
     pendingPresetSeekRef.current = 0;
 
-    const el = singleAudioRef.current;
-    if (el) {
-      el.pause();
-    }
+    singleAudioRef.current?.pause();
 
     customAnchorRef.current = { ctxTime: 0, offsetSec: 0, rate: playbackRateRef.current };
-    lastBeatIdxRef.current = -1;
+    nextBeatIdxRef.current = 0;
     isPlayingRef.current = false;
     setIsPlaying(false);
     setLoadingCustom(false);
-    setDisplayTime(0);
-    onTimeUpdateRef.current(0);
+    playbackClock.set(0);
 
-    const resetChs = channelsForPreset("lr_split");
+    const resetChs = channelsForPreset("lr_split", channelsRef.current);
     setPlayMode("lr_split");
     playModeRef.current = "lr_split";
     setChannels(resetChs);
@@ -478,9 +540,7 @@ export function MultiTrackPlayer({
     if (playMode !== "custom") {
       const nextUrl = presetTrackUrl(playMode, songId, synthRev);
       if (loadedSrcRef.current !== nextUrl) {
-        const curTime = getCurrentClockSec();
-        const shouldPlay = isPlayingRef.current;
-        loadSingleAudioUrl(nextUrl, curTime, shouldPlay);
+        loadSingleAudioUrl(nextUrl, getCurrentClockSec(), isPlayingRef.current);
       }
     }
   }, [songId, playMode, synthRev]);
@@ -508,28 +568,27 @@ export function MultiTrackPlayer({
     }
   }, [playbackRate]);
 
-  function triggerMetronomeClick(isDownbeat: boolean, gainVol: number, panVal: number) {
+  function triggerMetronomeClick(isDownbeat: boolean, gainVol: number, panVal: number, when?: number) {
     const ctx = audioCtxRef.current;
     if (!ctx || ctx.state !== "running") return;
-    const now = ctx.currentTime;
+    const at = Math.max(ctx.currentTime, when ?? ctx.currentTime);
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     const pan = ctx.createStereoPanner();
     osc.type = "triangle";
-    osc.frequency.setValueAtTime(isDownbeat ? 1180 : 820, now);
-    g.gain.setValueAtTime(gainVol * (isDownbeat ? 0.45 : 0.28), now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+    osc.frequency.setValueAtTime(isDownbeat ? 1180 : 820, at);
+    g.gain.setValueAtTime(gainVol * (isDownbeat ? 0.45 : 0.28), at);
+    g.gain.exponentialRampToValueAtTime(0.001, at + 0.045);
     pan.pan.value = panVal;
     osc.connect(g).connect(pan).connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.05);
+    osc.start(at);
+    osc.stop(at + 0.05);
   }
 
   function seekAll(sec: number) {
     const clamped = Math.max(0, Math.min(sec, durationRef.current));
-    lastBeatIdxRef.current = scoreBeatsRef.current.findIndex((b) => b.time_sec >= clamped) - 1;
-    setDisplayTime(clamped);
-    onTimeUpdateRef.current(clamped);
+    nextBeatIdxRef.current = firstBeatAtOrAfter(scoreRef.current.beats, clamped);
+    playbackClock.set(clamped);
 
     if (playModeRef.current === "custom") {
       if (isPlayingRef.current) {
@@ -550,7 +609,7 @@ export function MultiTrackPlayer({
     }
   }
 
-  function startPlayback() {
+  function startPlaybackNow() {
     if (playModeRef.current === "custom") {
       if (isPlayingRef.current) return;
       void startCustomWebAudio(customAnchorRef.current.offsetSec, channelsRef.current);
@@ -565,6 +624,7 @@ export function MultiTrackPlayer({
 
     // Invoke el.play() synchronously inside user gesture for reliable mobile Safari playback
     void el.play().catch(() => undefined);
+    nextBeatIdxRef.current = firstBeatAtOrAfter(scoreRef.current.beats, el.currentTime || 0);
     isPlayingRef.current = true;
     setIsPlaying(true);
 
@@ -574,7 +634,45 @@ export function MultiTrackPlayer({
     }
   }
 
+  function localBeatDuration(sec: number): number {
+    const sc = scoreRef.current;
+    const idx = findBarIndexAt(sc.bars, sec);
+    if (idx >= 0) {
+      const bar = sc.bars[idx];
+      return (bar.end_sec - bar.start_sec) / Math.max(1, bar.beat_times.length || sc.meta.beats_per_bar);
+    }
+    return 60 / Math.max(30, sc.meta.primary_bpm);
+  }
+
+  async function startWithCountIn() {
+    const ctx = ensureAudioContext();
+    if (ctx.state === "suspended") await ctx.resume();
+    const startSec = getCurrentClockSec();
+    const beatDur = localBeatDuration(startSec) / playbackRateRef.current;
+    const beatsPerBar = Math.max(2, scoreRef.current.meta.beats_per_bar || 4);
+    const metro = channelsRef.current.find((c) => c.key === "metronome");
+    const t0 = ctx.currentTime + 0.06;
+    for (let k = 0; k < beatsPerBar; k++) {
+      triggerMetronomeClick(k === 0, Math.max(metro?.volume ?? 0.6, 0.6), metro?.pan ?? 0, t0 + k * beatDur);
+    }
+    setCountingIn(true);
+    countInTimerRef.current = window.setTimeout(() => {
+      countInTimerRef.current = null;
+      setCountingIn(false);
+      startPlaybackNow();
+    }, Math.max(0, (0.06 + beatsPerBar * beatDur) * 1000 - 15));
+  }
+
+  function startPlayback() {
+    if (countInRef.current) {
+      void startWithCountIn();
+      return;
+    }
+    startPlaybackNow();
+  }
+
   function pausePlayback() {
+    cancelCountIn();
     if (playModeRef.current === "custom") {
       const cur = getCustomClockSec();
       playSessionRef.current++;
@@ -593,7 +691,11 @@ export function MultiTrackPlayer({
     seekAll(loopRef.current ? loopRef.current.startSec : 0);
   }
 
-  // Handle external seek & play requests
+  function togglePlay() {
+    if (isPlayingRef.current || countInTimerRef.current !== null) pausePlayback();
+    else startPlayback();
+  }
+
   useEffect(() => {
     if (!seekRequest) return;
     seekAll(seekRequest.sec);
@@ -612,14 +714,19 @@ export function MultiTrackPlayer({
       const tag = (document.activeElement?.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") return;
       e.preventDefault();
-      if (isPlayingRef.current) pausePlayback();
-      else startPlayback();
+      togglePlay();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Animation loop: playhead tracking, A-B loop & metronome (0-drift single-clock)
+  function onLoopWrapped() {
+    if (!trainerRef.current) return;
+    const next = Math.min(1, Math.round((playbackRateRef.current + TRAINER_STEP) * 100) / 100);
+    if (next > playbackRateRef.current) onRateChangeRef.current(next);
+  }
+
+  // Animation loop: shared clock, A-B loop and look-ahead metronome scheduling
   useEffect(() => {
     if (!isPlaying) {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -637,11 +744,12 @@ export function MultiTrackPlayer({
           cur = lr.startSec;
           const nowCtx = audioCtxRef.current?.currentTime ?? 0;
           customAnchorRef.current = { ctxTime: nowCtx + 0.04, offsetSec: lr.startSec, rate: playbackRateRef.current };
+          nextBeatIdxRef.current = firstBeatAtOrAfter(scoreRef.current.beats, cur);
           void startCustomWebAudio(lr.startSec, channelsRef.current);
+          onLoopWrapped();
         } else if (cur >= durationRef.current) {
           pausePlayback();
-          setDisplayTime(durationRef.current);
-          onTimeUpdateRef.current(durationRef.current);
+          playbackClock.set(durationRef.current);
           return;
         }
       } else {
@@ -651,7 +759,8 @@ export function MultiTrackPlayer({
         if (lr && cur >= lr.endSec - 0.02) {
           cur = lr.startSec;
           el.currentTime = cur;
-          lastBeatIdxRef.current = scoreBeatsRef.current.findIndex((b) => b.time_sec >= cur) - 1;
+          nextBeatIdxRef.current = firstBeatAtOrAfter(scoreRef.current.beats, cur);
+          onLoopWrapped();
         }
         if (el.ended) {
           pausePlayback();
@@ -659,22 +768,30 @@ export function MultiTrackPlayer({
         }
       }
 
-      // Dynamic Metronome trigger
+      // Clicks are scheduled ahead on the AudioContext clock (not fired "now" from a frame callback).
+      const beats = scoreRef.current.beats;
       const chs = channelsRef.current;
       const metro = chs.find((c) => c.key === "metronome");
-      const metroAudible = isMetronomeAudible(chs);
-      const beats = scoreBeatsRef.current;
-      let idx = Math.max(0, lastBeatIdxRef.current + 1);
-      while (idx < beats.length && beats[idx].time_sec <= cur) {
-        if (cur - beats[idx].time_sec < 0.08 && metroAudible && metro) {
-          triggerMetronomeClick(beats[idx].is_downbeat, metro.volume, metro.pan);
+      const ctx = audioCtxRef.current;
+      const rate = playbackRateRef.current;
+      let idx = nextBeatIdxRef.current;
+      if (metro && isMetronomeAudible(chs) && ctx && ctx.state === "running") {
+        const anchor = customAnchorRef.current;
+        while (idx < beats.length && beats[idx].time_sec <= cur + METRO_LOOKAHEAD_SEC * rate) {
+          const bt = beats[idx].time_sec;
+          if (bt >= cur - 0.03) {
+            const when =
+              mode === "custom" ? anchor.ctxTime + (bt - anchor.offsetSec) / anchor.rate : ctx.currentTime + (bt - cur) / rate;
+            triggerMetronomeClick(beats[idx].is_downbeat, metro.volume, metro.pan, when);
+          }
+          idx++;
         }
-        lastBeatIdxRef.current = idx;
-        idx++;
+      } else {
+        while (idx < beats.length && beats[idx].time_sec <= cur) idx++;
       }
+      nextBeatIdxRef.current = idx;
 
-      setDisplayTime(cur);
-      onTimeUpdateRef.current(cur);
+      playbackClock.set(cur);
       rafRef.current = requestAnimationFrame(tick);
     };
 
@@ -700,8 +817,7 @@ export function MultiTrackPlayer({
     setPlayMode(preset);
     setChannels(nextChannels);
 
-    const url = presetTrackUrl(preset, songId, synthRev);
-    loadSingleAudioUrl(url, savedTime, wasPlaying);
+    loadSingleAudioUrl(presetTrackUrl(preset, songId, synthRev), savedTime, wasPlaying);
   }
 
   function updateChannel(key: MixerChannelKey, patch: Partial<ChannelConfig>) {
@@ -733,9 +849,7 @@ export function MultiTrackPlayer({
     }
 
     applyCustomRouting(nextChannels);
-    const needsNewTrack = AUDIO_TRACKS.some(
-      (k) => isTrackAudible(nextChannels, k) && !activeSourcesRef.current[k]
-    );
+    const needsNewTrack = AUDIO_TRACKS.some((k) => isTrackAudible(nextChannels, k) && !activeSourcesRef.current[k]);
     if (wasPlaying && needsNewTrack) {
       void startCustomWebAudio(savedTime, nextChannels);
     }
@@ -744,19 +858,19 @@ export function MultiTrackPlayer({
   function cycleSpeed() {
     const desc = [1.0, 0.75, 0.6, 0.5];
     const curIdx = desc.findIndex((r) => Math.abs(playbackRate - r) < 0.02);
-    const next = desc[(curIdx + 1) % desc.length];
-    onPlaybackRateChange(next);
+    onPlaybackRateChange(desc[(curIdx + 1) % desc.length]);
   }
 
-  const activeBar =
-    score.bars.find((b) => displayTime >= b.start_sec && displayTime < b.end_sec) ?? score.bars[0];
-  let activeBeat = score.beats[0];
-  for (let i = score.beats.length - 1; i >= 0; i--) {
-    if (score.beats[i].time_sec <= displayTime + 0.02) {
-      activeBeat = score.beats[i];
-      break;
-    }
-  }
+  const metroChannel = channels.find((c) => c.key === "metronome");
+  const metronomeOn = metroChannel ? !metroChannel.muted : false;
+  const busy = loadingCustom;
+  const playIcon = busy || countingIn ? (
+    <Loader2 className="w-5 h-5 animate-spin" />
+  ) : isPlaying ? (
+    <Pause className="w-5 h-5" />
+  ) : (
+    <Play className="w-5 h-5 ml-0.5" />
+  );
 
   const singleAudioEl = (
     <audio
@@ -771,11 +885,63 @@ export function MultiTrackPlayer({
     />
   );
 
+  const toggleClass = (on: boolean) =>
+    `inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+      on ? "bg-violet-500/20 text-violet-200 border-violet-400/60" : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+    }`;
+
+  const practiceToggles = (
+    <div className="flex items-center gap-1.5">
+      <button
+        type="button"
+        onClick={() => updateChannel("metronome", { muted: metronomeOn })}
+        className={toggleClass(metronomeOn)}
+        title="節拍器（依 AI 拍點，預先排程於音訊時鐘）"
+      >
+        <Bell className="w-3.5 h-3.5" />
+        節拍器
+      </button>
+      <button type="button" onClick={() => setCountIn((v) => !v)} className={toggleClass(countIn)} title="播放前先打一小節預備拍">
+        <Timer className="w-3.5 h-3.5" />
+        預備拍
+      </button>
+      <button
+        type="button"
+        onClick={() => setTrainer((v) => !v)}
+        className={toggleClass(trainer)}
+        title={`循環播放時每圈加速 ${Math.round(TRAINER_STEP * 100)}%，直到原速`}
+      >
+        <TrendingUp className="w-3.5 h-3.5" />
+        漸進加速
+      </button>
+    </div>
+  );
+
+  const speedChips = (
+    <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-1">
+      {SPEED_OPTIONS.map((r) => (
+        <button
+          key={r}
+          type="button"
+          onClick={() => onPlaybackRateChange(r)}
+          className={`px-2 py-1 rounded text-[11px] font-mono font-bold transition cursor-pointer ${
+            Math.abs(playbackRate - r) < 0.01 ? "bg-sky-500 text-slate-950" : "text-slate-400 hover:text-white"
+          }`}
+        >
+          {r}x
+        </button>
+      ))}
+      {!SPEED_OPTIONS.some((r) => Math.abs(playbackRate - r) < 0.01) && (
+        <span className="px-1.5 text-[11px] font-mono font-bold text-violet-300">{playbackRate.toFixed(2)}x</span>
+      )}
+    </div>
+  );
+
   const presetsStrip = (
     <div className="flex flex-wrap items-center gap-1.5">
       <span className="text-[11px] text-slate-400 mr-1 flex items-center gap-1.5">
         <Volume2 className="w-3.5 h-3.5 text-sky-400" />
-        試聽預設：
+        試聽預設
         <span
           className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
             playMode === "custom"
@@ -783,7 +949,7 @@ export function MultiTrackPlayer({
               : "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
           }`}
         >
-          {loadingCustom ? "同步載入中..." : playMode === "custom" ? "自訂多軌模式" : "同步混音模式"}
+          {busy ? "同步載入中..." : playMode === "custom" ? "自訂多軌" : "同步混音"}
         </span>
       </span>
       {PRESET_ORDER.map((presetKey) => {
@@ -795,9 +961,7 @@ export function MultiTrackPlayer({
             type="button"
             onClick={() => applyPreset(presetKey)}
             className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
-              active
-                ? "bg-sky-500 text-slate-950 border-sky-400 font-bold shadow"
-                : `bg-slate-800 hover:bg-slate-700 border-slate-700 ${spec.buttonTone}`
+              active ? "bg-sky-500 text-slate-950 border-sky-400 font-bold shadow" : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
             }`}
           >
             {spec.label}
@@ -811,12 +975,8 @@ export function MultiTrackPlayer({
     drumKits.length > 0 && onSwitchDrumKit ? (
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="text-[11px] text-slate-400 mr-1 flex items-center gap-1.5">
-          {switchingKit ? (
-            <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin" />
-          ) : (
-            <Disc3 className="w-3.5 h-3.5 text-amber-400" />
-          )}
-          鼓組音色：
+          {switchingKit ? <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin" /> : <Disc3 className="w-3.5 h-3.5 text-amber-400" />}
+          鼓組音色
         </span>
         {drumKits.map((kit) => {
           const active = activeDrumKit === kit.id;
@@ -828,9 +988,7 @@ export function MultiTrackPlayer({
               title={kit.subtitle}
               onClick={() => onSwitchDrumKit(kit.id)}
               className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
-                active
-                  ? "bg-amber-400 text-slate-950 border-amber-300 font-bold shadow"
-                  : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+                active ? "bg-amber-400 text-slate-950 border-amber-300 font-bold shadow" : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
               }`}
             >
               {kit.name}
@@ -841,14 +999,12 @@ export function MultiTrackPlayer({
     ) : null;
 
   const channelStrips = (
-    <div className={`grid gap-2.5 ${isMobile ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-2 sm:grid-cols-5"}`}>
+    <div className="grid gap-2.5 grid-cols-1 sm:grid-cols-2">
       {channels.map((ch) => (
         <div
           key={ch.key}
           className={`rounded-xl p-2.5 border transition ${
-            ch.muted && !ch.solo
-              ? "bg-slate-950/40 border-slate-800/70 opacity-70"
-              : "bg-slate-950/90 border-slate-700/80"
+            ch.muted && !ch.solo ? "bg-slate-950/40 border-slate-800/70 opacity-70" : "bg-slate-950/90 border-slate-700/80"
           }`}
         >
           <div className="flex items-center justify-between gap-1 mb-2">
@@ -857,20 +1013,20 @@ export function MultiTrackPlayer({
               <button
                 type="button"
                 onClick={() => updateChannel(ch.key, { muted: !ch.muted })}
-                className={`w-7 h-7 sm:w-5 sm:h-5 rounded text-[11px] sm:text-[10px] font-bold transition cursor-pointer ${
+                className={`w-7 h-7 sm:w-6 sm:h-6 rounded text-[11px] font-bold transition cursor-pointer ${
                   ch.muted ? "bg-rose-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"
                 }`}
-                title="靜音 (M)"
+                title="靜音"
               >
                 M
               </button>
               <button
                 type="button"
                 onClick={() => updateChannel(ch.key, { solo: !ch.solo })}
-                className={`w-7 h-7 sm:w-5 sm:h-5 rounded text-[11px] sm:text-[10px] font-bold transition cursor-pointer ${
+                className={`w-7 h-7 sm:w-6 sm:h-6 rounded text-[11px] font-bold transition cursor-pointer ${
                   ch.solo ? "bg-amber-500 text-slate-950" : "bg-slate-800 text-slate-400 hover:text-white"
                 }`}
-                title="獨奏 (S)"
+                title="獨奏"
               >
                 S
               </button>
@@ -878,8 +1034,8 @@ export function MultiTrackPlayer({
           </div>
 
           <div className="space-y-2 sm:space-y-1.5">
-            <div className="flex items-center gap-2 text-[11px] sm:text-[10px] text-slate-400">
-              <span className="w-7 sm:w-6">音量</span>
+            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+              <span className="w-7">音量</span>
               <input
                 type="range"
                 min={0}
@@ -890,8 +1046,8 @@ export function MultiTrackPlayer({
                 className="w-full accent-sky-400 cursor-pointer h-2 sm:h-1.5"
               />
             </div>
-            <div className="flex items-center gap-2 text-[11px] sm:text-[10px] text-slate-400">
-              <span className="w-7 sm:w-6">聲像</span>
+            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+              <span className="w-7">聲像</span>
               <input
                 type="range"
                 min={-1}
@@ -908,151 +1064,115 @@ export function MultiTrackPlayer({
     </div>
   );
 
-  const mobileMiniPlayer = isMobile ? (
-    <>
-      {/* Sticky Thumb-Friendly Mobile Bottom Mini-Player */}
-      <div className="fixed bottom-0 inset-x-0 z-40 bg-[#0d1526]/95 backdrop-blur-lg border-t border-slate-700/80 px-2.5 pt-2 pb-[max(0.6rem,env(safe-area-inset-bottom))] shadow-[0_-8px_30px_rgba(0,0,0,0.65)]">
-        <div className="flex items-center justify-between gap-1.5 min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => (isPlaying ? pausePlayback() : startPlayback())}
-              className="w-10 h-10 rounded-full bg-sky-500 active:bg-sky-400 text-slate-950 flex items-center justify-center shadow-lg shadow-sky-500/25 shrink-0 cursor-pointer"
-              aria-label={isPlaying ? "暫停" : "播放"}
-            >
-              {loadingCustom ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
-              ) : isPlaying ? (
-                <Pause className="w-5 h-5" />
-              ) : (
-                <Play className="w-5 h-5 ml-0.5" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={stopPlayback}
-              className="w-8 h-8 rounded-lg bg-slate-800 active:bg-slate-700 text-slate-200 flex items-center justify-center border border-slate-700 shrink-0 cursor-pointer"
-              aria-label="停止並回到起點"
-            >
-              <Square className="w-3.5 h-3.5" />
-            </button>
-
-            <div className="min-w-0 pl-0.5">
-              <div className="text-[11px] font-mono font-bold text-white leading-tight">
-                {fmtClock(displayTime)}
-              </div>
-              <div className="text-[10px] font-mono text-sky-300 truncate">
-                {loadingCustom ? "同步載入中..." : `Bar ${activeBar?.bar ?? 1}·B${activeBeat?.beat ?? 1}`}
-              </div>
-            </div>
+  const mixerPanel = mixerOpen ? (
+    <div className={`fixed inset-0 z-50 flex ${isMobile ? "flex-col justify-end" : "justify-end"}`}>
+      <div className="flex-1 bg-black/50" onClick={() => setMixerOpen(false)} aria-hidden="true" />
+      <div
+        className={`bg-[#0d1526] border-slate-700 shadow-2xl overflow-y-auto space-y-4 p-4 ${
+          isMobile
+            ? "border-t rounded-t-2xl max-h-[82dvh] pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+            : "border-l w-[460px] max-w-full h-full"
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-sky-400" />
+            <h3 className="text-sm font-bold text-white">混音、試聽預設與鼓組音色</h3>
           </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            {loopRange && (
-              <button
-                type="button"
-                onClick={onClearLoop}
-                className="inline-flex items-center gap-0.5 px-1.5 py-1.5 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[10px] font-semibold cursor-pointer"
-                title="取消小節循環"
-              >
-                <Repeat className="w-3 h-3" />
-                <span>B{loopRange.startBar}</span>
-                <X className="w-3 h-3" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={cycleSpeed}
-              className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono font-bold text-slate-100 min-w-[2.6rem] text-center cursor-pointer"
-            >
-              {playbackRate}x
-            </button>
-            <button
-              type="button"
-              onClick={() => setMixerSheetOpen(true)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                mixerSheetOpen
-                  ? "bg-sky-500 text-slate-950 border-sky-400"
-                  : "bg-slate-800 text-slate-200 border-slate-700"
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>混音</span>
-            </button>
-          </div>
+          <button type="button" onClick={() => setMixerOpen(false)} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer">
+            <X className="w-5 h-5" />
+          </button>
         </div>
+        {isMobile && (
+          <div className="space-y-2">
+            <div className="text-[11px] font-semibold text-slate-400">倍速與練習</div>
+            {speedChips}
+            {practiceToggles}
+          </div>
+        )}
+        {presetsStrip}
+        {kitSelectorStrip}
+        {channelStrips}
       </div>
-
-      {/* Mobile Bottom-Sheet Mixer & A/B Presets */}
-      {mixerSheetOpen && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
-          <div
-            className="flex-1 bg-black/60 backdrop-blur-xs"
-            onClick={() => setMixerSheetOpen(false)}
-            aria-hidden="true"
-          />
-          <div className="bg-[#0d1526] border-t border-slate-700 rounded-t-2xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] max-h-[82dvh] overflow-y-auto shadow-2xl space-y-4">
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
-              <div className="flex items-center gap-2">
-                <SlidersHorizontal className="w-4 h-4 text-sky-400" />
-                <h3 className="text-sm font-bold text-white">多軌混音器與試聽預設</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMixerSheetOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-400">倍速調整</div>
-              <div className="grid grid-cols-4 gap-1.5 bg-slate-950 border border-slate-800 rounded-xl p-1">
-                {SPEED_OPTIONS.map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => onPlaybackRateChange(r)}
-                    className={`py-2 rounded-lg text-xs font-mono font-bold transition cursor-pointer ${
-                      Math.abs(playbackRate - r) < 0.01
-                        ? "bg-sky-500 text-slate-950"
-                        : "text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    {r}x
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {presetsStrip}
-            {kitSelectorStrip}
-            {channelStrips}
-          </div>
-        </div>
-      )}
-    </>
+    </div>
   ) : null;
 
-  const desktopPlayer = !isMobile ? (
-    <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 space-y-4">
-      {/* Transport & Presets Row */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
+  if (isMobile) {
+    return (
+      <>
+        {singleAudioEl}
+        <div className="fixed bottom-0 inset-x-0 z-40 bg-[#0d1526]/95 backdrop-blur-lg border-t border-slate-700/80 px-2.5 pt-2 pb-[max(0.6rem,env(safe-area-inset-bottom))] shadow-[0_-8px_30px_rgba(0,0,0,0.65)]">
+          <div className="flex items-center justify-between gap-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={togglePlay}
+                className="w-10 h-10 rounded-full bg-sky-500 active:bg-sky-400 text-slate-950 flex items-center justify-center shadow-lg shadow-sky-500/25 shrink-0 cursor-pointer"
+                aria-label={isPlaying ? "暫停" : "播放"}
+              >
+                {playIcon}
+              </button>
+              <button
+                type="button"
+                onClick={stopPlayback}
+                className="w-8 h-8 rounded-lg bg-slate-800 active:bg-slate-700 text-slate-200 flex items-center justify-center border border-slate-700 shrink-0 cursor-pointer"
+                aria-label="停止並回到起點"
+              >
+                <Square className="w-3.5 h-3.5" />
+              </button>
+              <TransportReadout score={score} compact busy={busy} />
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {loopRange && (
+                <button
+                  type="button"
+                  onClick={onClearLoop}
+                  className="inline-flex items-center gap-0.5 px-1.5 py-1.5 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[10px] font-semibold cursor-pointer"
+                  title="取消小節循環"
+                >
+                  <Repeat className="w-3 h-3" />
+                  <span>B{loopRange.startBar}</span>
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={cycleSpeed}
+                className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono font-bold text-slate-100 min-w-[2.6rem] text-center cursor-pointer"
+              >
+                {playbackRate}x
+              </button>
+              <button
+                type="button"
+                onClick={() => setMixerOpen(true)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                  mixerOpen ? "bg-sky-500 text-slate-950 border-sky-400" : "bg-slate-800 text-slate-200 border-slate-700"
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>混音</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        {mixerPanel}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {singleAudioEl}
+      <div className="border-t border-slate-800 bg-[#0d1526]/95 backdrop-blur px-4 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => (isPlaying ? pausePlayback() : startPlayback())}
+            onClick={togglePlay}
             className="w-10 h-10 rounded-full bg-sky-500 hover:bg-sky-400 text-slate-950 flex items-center justify-center shadow-lg shadow-sky-500/25 transition cursor-pointer"
             title="播放 / 暫停 (Space)"
           >
-            {loadingCustom ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : isPlaying ? (
-              <Pause className="w-5 h-5" />
-            ) : (
-              <Play className="w-5 h-5 ml-0.5" />
-            )}
+            {playIcon}
           </button>
           <button
             type="button"
@@ -1062,58 +1182,57 @@ export function MultiTrackPlayer({
           >
             <Square className="w-4 h-4" />
           </button>
+          <TransportReadout score={score} compact={false} busy={busy} />
+        </div>
 
-          <div className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 font-mono text-xs flex items-center gap-3">
-            <span className="text-white font-bold">{fmtClock(displayTime)}</span>
-            <span className="text-slate-600">|</span>
-            <span className="text-sky-300 font-semibold">
-              {loadingCustom ? "同步載入中..." : `Bar ${activeBar?.bar ?? 1} · Beat ${activeBeat?.beat ?? 1}`}
-            </span>
-          </div>
+        {speedChips}
 
-          {/* Speed selector */}
-          <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-1">
-            {SPEED_OPTIONS.map((r) => (
+        {loopRange && (
+          <button
+            type="button"
+            onClick={onClearLoop}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/40 text-xs font-semibold hover:bg-sky-500/25 transition cursor-pointer"
+            title="取消循環 (Esc)"
+          >
+            <Repeat className="w-3.5 h-3.5" />
+            Bar {loopRange.startBar}
+            {loopRange.endBar !== loopRange.startBar ? `–${loopRange.endBar}` : ""}
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {practiceToggles}
+
+        <div className="flex items-center gap-1 ml-auto">
+          <div className="flex items-center rounded-lg border border-slate-700 overflow-hidden" title="試聽預設（A/B 對照）">
+            {PRESET_ORDER.map((presetKey) => (
               <button
-                key={r}
+                key={presetKey}
                 type="button"
-                onClick={() => onPlaybackRateChange(r)}
-                className={`px-2 py-1 rounded text-[11px] font-mono font-bold transition cursor-pointer ${
-                  Math.abs(playbackRate - r) < 0.01
-                    ? "bg-sky-500 text-slate-950"
-                    : "text-slate-400 hover:text-white"
+                onClick={() => applyPreset(presetKey)}
+                title={PRESET_SPECS[presetKey].label}
+                className={`px-2 py-1.5 text-[11px] font-semibold transition cursor-pointer ${
+                  playMode === presetKey ? "bg-sky-500 text-slate-950" : "bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800"
                 }`}
               >
-                {r}x
+                {PRESET_SPECS[presetKey].short}
               </button>
             ))}
           </div>
-
-          {loopRange && (
-            <button
-              type="button"
-              onClick={onClearLoop}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/40 text-xs font-semibold hover:bg-sky-500/25 transition cursor-pointer"
-            >
-              <Repeat className="w-3.5 h-3.5" />
-              取消循環
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setMixerOpen(true)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+              playMode === "custom" ? "bg-amber-500/15 text-amber-200 border-amber-500/40" : "bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700"
+            }`}
+            title="多軌混音、鼓組音色"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            混音
+          </button>
         </div>
-
-        {presetsStrip}
       </div>
-
-      {kitSelectorStrip}
-      {channelStrips}
-    </div>
-  ) : null;
-
-  return (
-    <>
-      {singleAudioEl}
-      {mobileMiniPlayer}
-      {desktopPlayer}
+      {mixerPanel}
     </>
   );
 }
