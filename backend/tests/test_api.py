@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.models.score import HitEvent, ScoreDocument
-from app.pipeline.drum_track import estimate_alignment
+from app.pipeline.drum_track import estimate_alignment, source_is_drums_only
 
 client = TestClient(app)
 
@@ -242,6 +242,18 @@ def test_drum_track_alignment_recovers_offset(tmp_path: Path) -> None:
     shift, corr = estimate_alignment(tmp_path / "ref.wav", tmp_path / "trk.wav")
     assert abs(shift + 0.137) <= 0.003, shift
     assert corr > 0.5
+
+
+def test_drums_only_source_detected(tmp_path: Path) -> None:
+    sr = 22050
+    rng = np.random.default_rng(3)
+    sf.write(tmp_path / "drums.wav", rng.normal(0, 0.2, sr * 5).astype(np.float32), sr)
+    sf.write(tmp_path / "no_drums.wav", rng.normal(0, 0.0004, sr * 5).astype(np.float32), sr)  # -54 dB
+    assert source_is_drums_only(tmp_path)
+    sf.write(tmp_path / "no_drums.wav", rng.normal(0, 0.3, sr * 5).astype(np.float32), sr)  # a full mix
+    assert not source_is_drums_only(tmp_path)
+    (tmp_path / "no_drums.wav").unlink()
+    assert not source_is_drums_only(tmp_path)
 
 
 def test_drum_track_endpoints_validate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

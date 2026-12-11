@@ -45,6 +45,11 @@ CRASH_RELATIVE_MIN_RATIO = 0.25
 # checked against the drum track scored >= 0.5, so the mix-calibrated gates above would promote hi-hats.
 CRASH_PROMOTE_MIN_CY_CLEAN = 0.30
 CRASH_RELATIVE_MIN_CY_CLEAN = 0.40
+# On an isolated drum recording a crash rings for seconds, and under that ring ADTOF's cymbal class bumps to
+# 0.3-0.44 on every kick or hat that follows (it was being written as runs of crashes). Every crash confirmed on
+# the drum track peaked at CY >= 0.4455, so a re-strike inside the ring must reach that.
+CLEAN_CRASH_RING_SEC = 1.4
+CLEAN_CRASH_RESTRIKE_MIN_CY = 0.44
 HF_CLOSE_MIN_HH = 0.25
 
 UPPER_CYMBAL_VOICES: frozenset[str] = frozenset({"CR2", "CR", "RC", "HH", "HO", "RD", "RB"})
@@ -2037,6 +2042,8 @@ def _fuse_cymbal_hits(
             ):
                 out.append(RawHit("ride", _classify_ride(audio["ride"], sr, t), t, pk, rw, _scale_velocity(pk, ride_p90, 68, 118), confidence=0.84))
 
+    if clean_drums:
+        out = _demote_ringing_crashes(out, ev, audio, sr, hh_med, hh_p90)
     return out
 
 
@@ -2090,6 +2097,48 @@ def _all_bar_events(bar: BarData) -> list[HitEvent]:
     return [e for sl in bar.grid_16 for e in sl] + [
         e for tg in bar.tuplets for sl in tg.hits for e in sl
     ]
+
+
+def _demote_ringing_crashes(
+    hits: list[RawHit],
+    ev: _Evidence,
+    audio: dict[str, np.ndarray],
+    sr: int,
+    hh_med: float,
+    hh_p90: float,
+) -> list[RawHit]:
+    """Isolated drums only: a crash inside the previous crash's ring needs its own clear cymbal strike.
+
+    Otherwise it is a hi-hat when ADTOF hears a trace of one (open hats under a crash), or just the ring.
+    """
+    y_hc = audio["hh"] + audio["crash"]
+    hat_times = sorted(h.time_sec for h in hits if h.voice in ("HH", "HO", "HF"))
+    kept_crash_times: list[float] = []
+    last_crash = -1e9
+    out: list[RawHit] = []
+    for h in sorted(hits, key=lambda x: x.time_sec):
+        t = h.time_sec
+        if h.voice == "CR2":
+            if _has_concurrent_hit(t, kept_crash_times, 0.002):
+                out.append(h)
+            continue
+        if h.voice != "CR":
+            out.append(h)
+            continue
+        if t - last_crash > CLEAN_CRASH_RING_SEC or ev.at(t, "CY") >= CLEAN_CRASH_RESTRIKE_MIN_CY:
+            out.append(h)
+            kept_crash_times.append(t)
+            last_crash = t
+            continue
+        if ev.at(t, "HH") < RESCUE_MIN_ACT["CYM"] or _has_concurrent_hit(t, hat_times, 0.035):
+            continue
+        times = sorted(hat_times + [t])
+        i = times.index(t)
+        sustain, _ = _compute_cymbal_sustain_and_body(y_hc, sr, t, times[i + 1] if i + 1 < len(times) else t + 0.45)
+        voice = _classify_hihat(audio["hh"], sr, times, i, hh_med, sustain=sustain)
+        vel = _scale_velocity(h.peak, hh_p90, 48 if voice == "HF" else 65, 114)
+        out.append(RawHit("hh", voice, t, h.peak, h.rms_win, vel, confidence=h.confidence))
+    return out
 
 
 def _bar_dominant_cymbal(

@@ -27,7 +27,7 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
 }
 
 MIN_WAIT_SEC: dict[str, float] = {
-    "kick": 0.065,  # >= 50 ms: many kicks carry a soft low-end layer ~45-50 ms ahead of the beater click
+    "kick": 0.065,  # a grace stroke 45-50 ms before a kick is written as that one kick; real 32nd doubles are ~85 ms apart
     "snare": 0.055,
     "hh": 0.055,
     "toms": 0.060,

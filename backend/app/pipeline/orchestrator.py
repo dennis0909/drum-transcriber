@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from app.models.score import ScoreDocument
-from app.pipeline.drum_track import drum_track_info
+from app.pipeline.drum_track import drum_track_info, source_is_drums_only
 from app.pipeline.stage1_separate import CANONICAL_STEMS, separate_audio
 from app.pipeline.stage2_structure import analyze_structure, build_beat_points, sync_section_times
 from app.pipeline.stage3_transcribe import transcribe_drums
@@ -107,6 +107,8 @@ def run_full_pipeline(
     )
 
     # Stage 3: 8+ Voice Transcription & Quantization
+    attached = drum_track_info(project_dir)
+    drums_only = attached is None and source_is_drums_only(stems_dir)
     bars = transcribe_drums(
         stems=stems,
         bar_frames=bar_frames,
@@ -114,14 +116,15 @@ def run_full_pipeline(
         beats_per_bar=meta.beats_per_bar,
         progress_cb=_emit(3),
         models_used_out=meta.models_used,
-        clean_drums=drum_track_info(project_dir) is not None,
+        clean_drums=attached is not None or drums_only,
     )
     # Stage 3 phase-aligns bar_frames onto the drum attacks in place; re-derive what Stage 2 built from them.
     beat_points = build_beat_points(bar_frames)
     sync_section_times(sections, bar_frames)
 
     meta.models_used["pipeline_rev"] = pipeline_revision()
-    attached = drum_track_info(project_dir)
+    if drums_only:
+        meta.models_used["drum_audio"] = "純鼓錄音（無伴奏），以乾淨鼓軌模式採譜"
     if attached:
         meta.models_used["drum_source"] = (
             f"原始鼓軌 {attached['file']}（對齊 {attached['shift_sec'] * 1000:+.0f} ms，相關 {attached['alignment_corr']:.2f}）"

@@ -24,6 +24,7 @@ DRUM_TRACK_META = "drum_track.json"
 SEPARATED_DIR = "stems_separated"
 MAX_SHIFT_SEC = 30.0
 MIN_ALIGN_CORR = 0.15
+DRUMS_ONLY_MARGIN_DB = 20.0
 _ALIGN_SR = 22050
 
 ProgressFn = Optional[Callable[[str, float], None]]
@@ -83,6 +84,26 @@ def _write_aligned(drum_track: Path, out_path: Path, shift_sec: float, n_frames:
     if peak > 0.999:
         y *= 0.999 / peak
     sf.write(str(out_path), y, sr, subtype="PCM_16")
+
+
+def _rms_db(path: Path) -> float:
+    sq, n = 0.0, 0
+    with sf.SoundFile(str(path)) as f:
+        for block in f.blocks(blocksize=1 << 18, always_2d=True, dtype="float32"):
+            sq += float(np.sum(np.square(block, dtype=np.float64)))
+            n += block.size
+    return 10.0 * float(np.log10(sq / max(n, 1) + 1e-20))
+
+
+def source_is_drums_only(stems_dir: Path) -> bool:
+    """The uploaded song is itself a drum recording: separation finds (almost) nothing besides drums.
+
+    Full mixes measured no_drums 3-7 dB above drums; an isolated drum recording 40 dB below.
+    """
+    drums, rest = Path(stems_dir) / "drums.wav", Path(stems_dir) / "no_drums.wav"
+    if not drums.exists() or not rest.exists():
+        return False
+    return _rms_db(rest) <= _rms_db(drums) - DRUMS_ONLY_MARGIN_DB
 
 
 def drum_track_info(project_dir: Path) -> Optional[dict]:

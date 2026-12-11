@@ -121,9 +121,10 @@ drum-transcriber/
   5. **Disco 開合鈸**：反拍 HO 之後的正拍若 ADTOF HH ≥ 0.25，記為 `HF`（腳踩合鈸），不再整個刪掉。
   6. **大鼓起音**：`_align_kick_onset()` 對齊 kick 軌 1.5–8 kHz 擊槌聲（35–180Hz 鼓身慢 15–20ms，過去 BD 比同時擊打的鈸/小鼓晚 12–22ms）。
   7. **拍格相位對齊 (`_phase_align_grid`)**：融合 kick/snare 後，以其相對最近拍點的中位偏移（2–25ms 內）平移整個小節格點。
-  8. **大鼓去重窗維持 65ms，不要縮小**：《向陽 x 森》原始鼓軌約 80% 的大鼓在擊槌瞬態前 45–50ms 有一層較弱的低頻（疊層音色），ADTOF 與 kick 軌都會在那裡多觸發一次。2026-12-11 曾把窗縮到 35ms 想抓「快速雙踏」，結果把單擊寫成 34 組假雙踏（大鼓 378→410 顆），使用者指出大鼓太多後撤回。65ms 內保留較強的那下（擊槌那下）。要支援真正的快速雙踏，必須先有前一下也帶擊槌瞬態的證據。
-  9. **乾淨鼓軌模式 (`clean_drums`)**：orchestrator 偵測到 `drum_track.json` 時傳入；Crash 升格改用 CY ≥ 0.30、相對路徑 CY ≥ 0.40（乾淨鼓軌上開鈸的 CY 可達 0.15–0.22，混音門檻會誤升 Crash）。
+  8. **大鼓去重窗維持 65ms**：《向陽 x 森》原始鼓軌上約 30 處大鼓是「裝飾音＋主擊」，兩下都有擊槌聲、相隔 45–50ms（86 BPM 下不到一個 32 分音符）。2026-12-11 曾縮到 35ms 並把兩下寫成 32 分音符，使用者覺得大鼓太多而撤回；現在 65ms 內只寫較強的主擊。真正的 32 分雙踏（相隔約 85ms，例：B33–34、B46–50 的「a＋32 分」）不受影響：第二下在擊槌頻帶有獨立起音（中位數 +40dB，一般單擊同延遲只有 +6dB），不是殘響。（更正：之前寫的「80% 大鼓有前置弱低頻層」來自時間換算錯誤的量測，加對照組後不成立。）
+  9. **乾淨鼓軌模式 (`clean_drums`)**：orchestrator 偵測到 `drum_track.json`，或上傳的歌本身就是純鼓錄音（`drum_track.source_is_drums_only`：no_drums 比 drums 低 20dB 以上；一般混音是 +3～+7dB、純鼓錄音 −40dB，`meta.models_used.drum_audio` 會標示）時傳入；Crash 升格改用 CY ≥ 0.30、相對路徑 CY ≥ 0.40（乾淨鼓軌上開鈸的 CY 可達 0.15–0.22，混音門檻會誤升 Crash）。
   10. **鈸滾奏 (`_detect_cymbal_rolls` + Stage 2 前導判定)**：包絡先經 `swell_envelope_db()`（-100dB 地板 + 2 幀最大值保持，填平滾奏起伏但保留 Crash 的突然起音）；漸強在下一個有鼓小節的正拍截止；落在無鼓小節且下一小節有鼓時，該小節改為有鼓並記 RC（原始鼓軌前面是數位靜音時 Stage 2 會漏判）。
+  11. **Crash 延音中的再敲擊（乾淨鼓軌，`_demote_ringing_crashes`）**：原始鼓軌上 Crash 會響好幾秒，期間 ADTOF 的鈸類在每個大鼓/HH 底下被推到 0.3–0.44，過去被寫成一整排 Crash（例：開鈸 16 分音符全標成 Crash）。前一下 Crash 1.4 秒內、CY < 0.44 的 Crash 不算新敲擊：ADTOF HH ≥ 0.06 改成 HH/HO，否則視為延音刪除。原始鼓軌上確認過的 Crash 全部 ≥ 0.4455。
 - 既有融合規則仍在：`_suppress_decay_echoes` 餘音回彈、kick/snare 低頻串音比、Floor Tom 共振誤觸防護、`KMeans(log2 F0)` 分 T1/T2/FT、`_detect_cymbal_rolls`（因果濾波 RC）、Ride 起音上升比、Crash Wash Bloom、`_smooth_cymbal_consistency`、`_quantize_bars`（16 分 / 3 / 6 / 32 分）與四肢 + 單鈸互斥。
 - **Cue**：「32分音符過門」只標含小鼓/桶鼓的 32 分音型（單純 32 分雙踏不標）。
 
@@ -181,7 +182,7 @@ drum-transcriber/
 1. **嚴禁對特定歌曲硬編碼規則**：Stage 2/3 門檻須基於通用聲學/證據（頻帶能量比、衰減、ADTOF 家族機率、相對於同曲的參考）。
 2. **先看證據，再動規則或測試**：用 `tools.diag_report` 與 `app/pipeline/diagnostics.py` 看「與 ADTOF 的家族矛盾、漏掉的高信心峰值、無證據的鈸」。若既有測試的期望與 ADTOF + 分軌 + 鼓軌參考三方證據相反，應修正測試並在測試註解寫明證據（本次已修：xiangyang 高潮 Crash Wash、link-song 副歌四分鈸骨幹、fe01a4 Disco 正拍）。
 3. **比對社群譜前先驗證分軌與 ADTOF**：Songsterr 常簡化；判斷前檢查 `stems/*.wav` 與 `stems/adtof_act.npz`。
-4. **時間量測**：同時擊打偏差用 `diagnostics.unison_offset_ms`（應在 ±5ms 內）；音訊同步用 2ms RMS 起音交叉相關，勿用 `librosa.onset_strength`。ADTOF 峰值幀本身落在起音之後，拿來當時間參考會偏。
+4. **時間量測**：同時擊打偏差用 `diagnostics.unison_offset_ms`（應在 ±5ms 內）；音訊同步用 2ms RMS 起音交叉相關，勿用 `librosa.onset_strength`。2ms 幀的 hop 是 `int(round(0.002*sr))` = 88 樣本（1.9955ms），時間換幀要除以 `hop/sr`，不能除以 0.002，否則 100 秒處偏 230ms。用能量上升當證據時一定要加對照組（同樣窗格放在沒有該鼓的時間點）。ADTOF 峰值幀本身落在起音之後，拿來當時間參考會偏。
 5. **測試讀的是 `data/benchmarks/` 的 `score.json`**：改 Stage 2/3 後一定要 `tools.regen_benchmarks`（`pipeline_rev` 測試會提醒）；曲庫歌曲（`data/projects/`）由使用者自行編輯/掛鼓軌，不影響測試。
 6. **FastAPI 靜態路由順序**：`/drum-kits` 須在 `/{song_id}` 之前。
 7. **16GB 記憶體防護**：`max_workers=1`、ADTOF 跑 CPU、Stage 1/2 後 `_release_mps()`。

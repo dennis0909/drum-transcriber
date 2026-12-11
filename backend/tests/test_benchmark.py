@@ -618,6 +618,26 @@ def test_crazy_lover_disco_hihat_pedal_closes(score_crazy_lover: ScoreDocument) 
     assert heard >= 20 and covered >= 0.8 * heard, f"Disco on-beat hi-hat closes: {covered}/{heard} covered"
 
 
+def test_ringing_crash_needs_its_own_strike_on_clean_drums() -> None:
+    from app.pipeline.stage3_transcribe import RawHit, _demote_ringing_crashes, _Evidence
+
+    fps, sr = 100, 22050
+    act = np.zeros((600, 5), dtype=np.float32)
+    for t, hh, cy in (
+        (1.0, 0.05, 0.80),  # crash
+        (1.5, 0.20, 0.38),  # open hi-hat under the ring
+        (1.9, 0.01, 0.36),  # the ring itself, bumped by a kick
+        (2.2, 0.05, 0.60),  # a real re-strike
+        (4.0, 0.02, 0.30),  # first cymbal after the ring: the normal gates already passed it
+    ):
+        act[int(round(t * fps)), 3:5] = (hh, cy)
+    audio = {"hh": np.zeros(sr * 6, np.float32), "crash": np.zeros(sr * 6, np.float32)}
+    hits = [RawHit("crash", "CR", t, 0.3, 0.1, 110, 0.9) for t in (1.0, 1.5, 1.9, 2.2, 4.0)]
+    out = _demote_ringing_crashes(hits, _Evidence(act, fps), audio, sr, hh_med=0.1, hh_p90=0.3)
+    assert [h.time_sec for h in out if h.voice == "CR"] == [1.0, 2.2, 4.0]
+    assert [h.time_sec for h in out if h.stem == "hh"] == [1.5]
+
+
 def test_xiangyang_matches_isolated_drum_track(score: ScoreDocument) -> None:
     # Ground truth from the isolated studio drum track of the same take (tests/fixtures): confident ADTOF peaks
     # on clean drums, mapped to mix time. Bounds sit just under the 2026-12-10 results (old pipeline in brackets).
