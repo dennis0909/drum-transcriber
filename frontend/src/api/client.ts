@@ -146,6 +146,14 @@ export function uploadDrumTrack(songId: string, file: File): Promise<JobState> {
   return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/drum-track`, { method: "POST", body: form });
 }
 
+export function fetchInstruments(songId: string): Promise<{ available: boolean }> {
+  return jsonFetch<{ available: boolean }>(`/api/songs/${encodeURIComponent(songId)}/instruments`);
+}
+
+export function separateInstruments(songId: string): Promise<JobState> {
+  return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/instruments`, { method: "POST" });
+}
+
 /** Separate guitar/bass/vocals/piano (once) and zip every stem as WAV; download when the job is done. */
 export function buildStemsPack(songId: string): Promise<JobState> {
   return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/stems-pack`, { method: "POST" });
@@ -173,7 +181,11 @@ export type MediaTrack =
   | "synth"
   | "compare_mix"
   | "drums_ab"
-  | "backing_plus_drums";
+  | "backing_plus_drums"
+  | InstrumentTrack;
+
+export const INSTRUMENT_TRACKS = ["guitar", "bass", "vocals", "piano", "other"] as const;
+export type InstrumentTrack = (typeof INSTRUMENT_TRACKS)[number];
 
 export function mediaUrl(songId: string, track: MediaTrack, rev = 0): string {
   const base = `/api/songs/${encodeURIComponent(songId)}/media/${track}`;
@@ -181,7 +193,7 @@ export function mediaUrl(songId: string, track: MediaTrack, rev = 0): string {
 }
 
 export interface MixEntry {
-  track: "original" | "drums" | "no_drums" | "synth";
+  track: "original" | "drums" | "no_drums" | "synth" | InstrumentTrack;
   gain: number;
   pan: number;
 }

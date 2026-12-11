@@ -17,7 +17,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel
 
 from app.pipeline.drum_track import attach_drum_track, detach_drum_track
-from app.pipeline.stems_pack import build_stems_pack
+from app.pipeline.stems_pack import build_stems_pack, separate_instruments
 from app.pipeline.orchestrator import (
     DATA_PROJECTS_DIR,
     MODEL_CACHE_DIR,
@@ -41,7 +41,7 @@ class JobState(BaseModel):
     job_id: str
     project_id: str
     title: str
-    source_type: Literal["upload", "url", "drum_track", "stems_pack"]
+    source_type: Literal["upload", "url", "drum_track", "stems_pack", "instruments"]
     status: Literal["queued", "running", "done", "error"]
     stage: int
     total_stages: int
@@ -205,6 +205,28 @@ class JobManager:
             self._jobs[job_id] = job
         self._executor.submit(self._run_drum_track_worker, job_id, project_id, drum_track)
         return job
+
+    def submit_instruments_job(self, project_id: str, title: str) -> JobState:
+        """Separate guitar/bass/vocals/piano/other for the mixer."""
+        now = time.time()
+        job_id = uuid.uuid4().hex[:12]
+        job = JobState(
+            job_id=job_id, project_id=project_id, title=title, source_type="instruments", status="queued",
+            stage=1, total_stages=1, progress=0.0, message="已加入排程：分離樂器...", created_at=now, updated_at=now,
+        )
+        with self._lock:
+            self._jobs[job_id] = job
+        self._executor.submit(self._run_instruments_worker, job_id, project_id)
+        return job
+
+    def _run_instruments_worker(self, job_id: str, project_id: str) -> None:
+        self._update(job_id, status="running", progress=0.1, message="正在用 htdemucs_6s 分離吉他、貝斯、人聲、鋼琴...")
+        try:
+            separate_instruments(get_projects_root() / project_id, MODEL_CACHE_DIR)
+            self._update(job_id, status="done", progress=1.0, message="樂器分離完成，混音台已加入吉他、貝斯、人聲、鋼琴、其他")
+        except Exception as exc:
+            logger.exception("Instruments job %s failed", job_id)
+            self._update(job_id, status="error", error=str(exc), message=f"分離失敗：{exc}")
 
     def submit_stems_pack_job(self, project_id: str, title: str) -> JobState:
         """Separate guitar/bass/vocals/piano (once) and zip all stems for download."""

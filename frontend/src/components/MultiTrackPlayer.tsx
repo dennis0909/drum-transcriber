@@ -16,7 +16,7 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { customMixUrl, mediaUrl, type MediaTrack, type MixEntry } from "../api/client";
+import { customMixUrl, INSTRUMENT_TRACKS, mediaUrl, type InstrumentTrack, type MediaTrack, type MixEntry } from "../api/client";
 import { findBarIndexAt, playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
 import type { DrumKitOption, LoopRange, ScoreDocument } from "../types/score";
 
@@ -45,7 +45,7 @@ function isSlowRate(rate: number): boolean {
   return rate < 0.995;
 }
 
-type TrackKey = "original" | "drums" | "no_drums" | "synth";
+type TrackKey = "original" | "drums" | "no_drums" | "synth" | InstrumentTrack;
 type MixerChannelKey = TrackKey | "metronome";
 type PresetMode = "lr_split" | "drums_ab" | "backing_synth" | "original_only" | "synth_only";
 type PlayMode = PresetMode | "custom";
@@ -77,6 +77,9 @@ interface MultiTrackPlayerProps {
   onClearLoop: () => void;
   seekRequest: { sec: number; seq: number } | null;
   playRequestSeq: number;
+  instrumentsReady: boolean;
+  instrumentsProgress: number | null;
+  onSeparateInstruments: () => void;
 }
 
 const PRESET_SPECS: Record<
@@ -140,13 +143,19 @@ const PRESET_SPECS: Record<
 };
 
 const PRESET_ORDER: PresetMode[] = ["lr_split", "drums_ab", "backing_synth", "original_only", "synth_only"];
-const AUDIO_TRACKS: TrackKey[] = ["original", "drums", "no_drums", "synth"];
+const AUDIO_TRACKS: TrackKey[] = ["original", "drums", "no_drums", "synth", ...INSTRUMENT_TRACKS];
+const INSTRUMENT_SET = new Set<string>(INSTRUMENT_TRACKS);
 
 const BASE_CHANNELS: ChannelConfig[] = [
   { key: "original", label: "原曲混音", volume: 0.78, pan: -0.85, muted: false, solo: false, accent: "text-slate-200" },
   { key: "drums", label: "純鼓軌 (AI)", volume: 0.85, pan: 0.0, muted: true, solo: false, accent: "text-amber-300" },
   { key: "no_drums", label: "無鼓伴奏", volume: 0.82, pan: 0.0, muted: true, solo: false, accent: "text-emerald-300" },
   { key: "synth", label: "採譜鼓組", volume: 0.95, pan: 0.85, muted: false, solo: false, accent: "text-sky-300" },
+  { key: "guitar", label: "吉他", volume: 0.85, pan: 0.0, muted: true, solo: false, accent: "text-orange-300" },
+  { key: "bass", label: "貝斯", volume: 0.85, pan: 0.0, muted: true, solo: false, accent: "text-lime-300" },
+  { key: "vocals", label: "人聲", volume: 0.85, pan: 0.0, muted: true, solo: false, accent: "text-pink-300" },
+  { key: "piano", label: "鋼琴 / 鍵盤", volume: 0.85, pan: 0.0, muted: true, solo: false, accent: "text-cyan-300" },
+  { key: "other", label: "其他", volume: 0.85, pan: 0.0, muted: true, solo: false, accent: "text-slate-300" },
   { key: "metronome", label: "節拍器", volume: 0.45, pan: 0.0, muted: true, solo: false, accent: "text-violet-300" },
 ];
 
@@ -274,6 +283,9 @@ export function MultiTrackPlayer({
   onClearLoop,
   seekRequest,
   playRequestSeq,
+  instrumentsReady,
+  instrumentsProgress,
+  onSeparateInstruments,
 }: MultiTrackPlayerProps) {
   const [playMode, setPlayMode] = useState<PlayMode>("lr_split");
   const [channels, setChannels] = useState<ChannelConfig[]>(() => channelsForPreset("lr_split"));
@@ -1365,9 +1377,24 @@ export function MultiTrackPlayer({
       </div>
     ) : null;
 
+  const instrumentsBanner = !instrumentsReady ? (
+    <div className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-2.5">
+      <span className="text-[11px] text-slate-400 leading-snug">吉他、貝斯、人聲、鋼琴還沒分離（每首約 40 秒，分一次就好）。</span>
+      <button
+        type="button"
+        onClick={onSeparateInstruments}
+        disabled={instrumentsProgress !== null}
+        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-[11px] font-bold cursor-pointer disabled:opacity-70 disabled:cursor-wait"
+      >
+        {instrumentsProgress !== null ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+        {instrumentsProgress !== null ? `分離中 ${Math.round(instrumentsProgress * 100)}%` : "分離樂器"}
+      </button>
+    </div>
+  ) : null;
+
   const channelStrips = (
     <div className="grid gap-2.5 grid-cols-1 sm:grid-cols-2">
-      {channels.map((ch) => (
+      {channels.filter((ch) => instrumentsReady || !INSTRUMENT_SET.has(ch.key)).map((ch) => (
         <div
           key={ch.key}
           className={`rounded-xl p-2.5 border transition ${
@@ -1460,6 +1487,7 @@ export function MultiTrackPlayer({
         )}
         {presetsStrip}
         {kitSelectorStrip}
+        {instrumentsBanner}
         {channelStrips}
       </div>
     </div>

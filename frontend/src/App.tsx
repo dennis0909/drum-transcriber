@@ -41,6 +41,8 @@ import {
   updatePlaylist,
   uploadDrumTrack,
   buildStemsPack,
+  fetchInstruments,
+  separateInstruments,
   watchJob,
 } from "./api/client";
 import { BarEditorDrawer } from "./components/BarEditorDrawer";
@@ -244,6 +246,8 @@ export function App() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [drumJob, setDrumJob] = useState<JobState | null>(null);
   const [stemsJob, setStemsJob] = useState<JobState | null>(null);
+  const [instrumentsReady, setInstrumentsReady] = useState(false);
+  const [instrumentsJob, setInstrumentsJob] = useState<JobState | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
 
@@ -276,7 +280,14 @@ export function App() {
       setReviewPos(0);
       playbackClock.set(0);
       try {
-        const [sc, sys, wf] = await Promise.all([fetchScore(songId), fetchRenderSystems(songId, scoreLayoutRef.current), fetchWaveform(songId)]);
+        setInstrumentsReady(false);
+        const [sc, sys, wf, inst] = await Promise.all([
+          fetchScore(songId),
+          fetchRenderSystems(songId, scoreLayoutRef.current),
+          fetchWaveform(songId),
+          fetchInstruments(songId).catch(() => ({ available: false })),
+        ]);
+        setInstrumentsReady(inst.available);
         setScore(sc);
         setSystemsPayload(sys);
         setWaveform(wf);
@@ -589,6 +600,28 @@ export function App() {
     });
   }
 
+  async function handleSeparateInstruments() {
+    const songId = selectedId;
+    if (!songId) return;
+    try {
+      const job = await separateInstruments(songId);
+      setInstrumentsJob(job);
+      watchJob(job.job_id, (next) => {
+        setInstrumentsJob(next);
+        if (next.status === "done") {
+          setInstrumentsJob(null);
+          if (selectedIdRef.current === songId) setInstrumentsReady(true);
+          notify(next.message);
+        } else if (next.status === "error") {
+          setInstrumentsJob(null);
+          notify(next.error || next.message, "err");
+        }
+      });
+    } catch (err) {
+      notify(errMsg(err, "分離樂器失敗"), "err");
+    }
+  }
+
   async function handleStemsPack() {
     const songId = selectedId;
     if (!songId) return;
@@ -599,6 +632,7 @@ export function App() {
         setStemsJob(next);
         if (next.status === "done") {
           setStemsJob(null);
+          if (selectedIdRef.current === songId) setInstrumentsReady(true);
           notify("WAV 分軌包已完成，開始下載");
           window.location.href = exportUrl(songId, "stems_pack", true);
         } else if (next.status === "error") {
@@ -935,6 +969,9 @@ export function App() {
             onClearLoop={clearLoop}
             seekRequest={seekRequest}
             playRequestSeq={playRequestSeq}
+            instrumentsReady={instrumentsReady}
+            instrumentsProgress={instrumentsJob && instrumentsJob.project_id === selectedId ? instrumentsJob.progress : null}
+            onSeparateInstruments={() => void handleSeparateInstruments()}
           />
         )}
       </main>

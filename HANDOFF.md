@@ -155,7 +155,8 @@ drum-transcriber/
   - `GET /api/songs/{song_id}/render-systems`、`GET /api/songs/{song_id}/waveform`
   - `GET /api/songs/{song_id}/media/{track}`、`GET /api/songs/{song_id}/exports/{kind}`
   - `GET /api/songs/{song_id}/media/custom_mix?mix=original:0.78:-0.85,synth:0.95:0.85` → 依自訂混音（音軌:音量:聲像，聲像公式同 Web Audio StereoPannerNode）由 ffmpeg 混成一軌 mp3，快取為 `exports/mix_<hash>.mp3`（每首保留最新 4 個），供慢速播放用。
-  - `POST /api/songs/{song_id}/stems-pack` → JobState（`source_type: "stems_pack"`）：第一次會用 htdemucs_6s（`stage1_separate.split_instruments`，約 40 秒，權重在 `model_cache/`）把吉他/貝斯/人聲/鋼琴/其他分到 `stems/instruments/`，再由 `stems_pack.build_stems_pack` 打包 `exports/stems_pack.zip`（不壓縮，約 0.5GB/首）；`GET .../exports/stems_pack?download=1` 下載。內容：01_drums（掛鼓軌時是原始鼓軌）、02–06 樂器、07 無鼓伴奏、08 採譜合成鼓、drum_parts/ 6 軌，全部從第 0 秒逐點對齊。
+  - `POST /api/songs/{song_id}/stems-pack` → JobState（`source_type: "stems_pack"`）：第一次會用 htdemucs_6s（`stage1_separate.split_instruments`，約 40 秒，權重在 `model_cache/`）把吉他/貝斯/人聲/鋼琴/其他分到 `stems/instruments/`，再由 `stems_pack.build_stems_pack` 打包 `exports/stems_pack.zip`（不壓縮，約 0.5GB/首）；`GET .../exports/stems_pack?download=1` 下載。內容：01_drums（掛鼓軌時是原始鼓軌）、02–06 樂器、07 無鼓伴奏、08 採譜合成鼓、09 節拍器（`exports/metronome_click.wav`，AI 拍點上的四分音符、第 1 拍重音，score.json 更新後重產）、drum_parts/ 6 軌，全部從第 0 秒逐點對齊。
+  - `GET/POST /api/songs/{song_id}/instruments` → 是否已分離 / 只分離樂器（`source_type: "instruments"`）；`GET /media/{guitar|bass|vocals|piano|other}` 串流，也可用在 `custom_mix`。
 
 ---
 
@@ -210,3 +211,4 @@ drum-transcriber/
 - **原始鼓軌**：標頭「上傳原始鼓軌」→ 確認會覆蓋目前鼓譜 → 任務進度（SSE）→ 完成後重新載入；已掛鼓軌時顯示「原始鼓軌採譜｜改回」。改回時還原的分軌會更新修改時間（`os.utime`），播放快取（`stream_drums.mp3`、`drums_ab.mp3`、`mix_*.mp3`）才會重新轉檔。
 - **鼓譜排版**：鼓譜上方切換每行「4 小節 / 2 小節 / 4 拍（一小節）/ 2 拍」（`GET /render-systems?layout=bars|two|bar|half`；2 小節時新段落一律換行，存在 localStorage）；PDF 固定 4 小節一行。
 - **WAV 分軌包**：「匯出」選單最後一項；任務完成後自動下載。
+- **樂器混音**：混音台多了吉他/貝斯/人聲/鋼琴/其他（預設靜音）；還沒分離的歌顯示「分離樂器」按鈕。注意「無鼓伴奏」已包含這些樂器，同時打開會疊兩次。

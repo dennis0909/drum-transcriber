@@ -24,6 +24,7 @@ from pydantic import BaseModel
 
 from app.api.job_manager import JobState, get_projects_root, job_manager
 from app.api.jobs import ALLOWED_AUDIO_EXTS
+from app.pipeline.stems_pack import instruments_ready
 from app.api.library_store import VALID_SONG_ID_RE, load_library_state, remove_song_from_library
 from app.models.score import BarData, ScoreDocument
 from app.pipeline.orchestrator import _find_source_audio, re_export_project, re_synth_project
@@ -201,6 +202,18 @@ async def attach_song_drum_track(song_id: str, file: UploadFile = File(...)) -> 
     return job_manager.submit_drum_track_job(song_id, _load_score(project_dir).meta.title, upload)
 
 
+@router.get("/{song_id}/instruments")
+async def get_song_instruments(song_id: str) -> dict:
+    return {"available": instruments_ready(_safe_project_dir(song_id)), "tracks": list(INSTRUMENT_TRACKS)}
+
+
+@router.post("/{song_id}/instruments", response_model=JobState)
+async def separate_song_instruments(song_id: str) -> JobState:
+    """Guitar / bass / vocals / piano / other for the mixer (Demucs htdemucs_6s, about 40 s per song)."""
+    project_dir = _safe_project_dir(song_id)
+    return job_manager.submit_instruments_job(song_id, _load_score(project_dir).meta.title)
+
+
 @router.post("/{song_id}/stems-pack", response_model=JobState)
 async def build_song_stems_pack(song_id: str) -> JobState:
     """Zip drums, drum parts, guitar, bass, vocals, piano, other, backing and the transcribed drums as WAV."""
@@ -357,7 +370,8 @@ def _ensure_drums_ab_mp3(drums_wav: Path, synth_wav: Path, dst_mp3: Path) -> Pat
     )
 
 
-CUSTOM_MIX_TRACKS = ("original", "drums", "no_drums", "synth")
+INSTRUMENT_TRACKS = ("guitar", "bass", "vocals", "piano", "other")
+CUSTOM_MIX_TRACKS = ("original", "drums", "no_drums", "synth", *INSTRUMENT_TRACKS)
 CUSTOM_MIX_KEEP = 4
 
 
@@ -390,6 +404,7 @@ def _ensure_custom_mix_mp3(project_dir: Path, mix: list[tuple[str, float, float]
     exports_dir = project_dir / "exports"
     stems_dir = project_dir / "stems"
     paths = {"drums": stems_dir / "drums.wav", "no_drums": stems_dir / "no_drums.wav", "synth": exports_dir / "drums_synth.wav"}
+    paths.update({n: stems_dir / "instruments" / f"{n}.wav" for n in INSTRUMENT_TRACKS})
     try:
         inputs = [_find_source_audio(project_dir) if name == "original" else paths[name] for name, _, _ in mix]
     except FileNotFoundError as exc:
@@ -434,6 +449,11 @@ async def stream_media_track(
         "drums_ab",
         "backing_plus_drums",
         "custom_mix",
+        "guitar",
+        "bass",
+        "vocals",
+        "piano",
+        "other",
     ],
     mix: Optional[str] = Query(None),
 ) -> FileResponse:
@@ -479,6 +499,11 @@ async def stream_media_track(
         if not no_drums_wav.exists():
             raise HTTPException(status_code=404, detail="找不到無鼓伴奏音軌檔案。")
         path = await run_in_threadpool(_ensure_stream_mp3, no_drums_wav, exports_dir / "stream_no_drums.mp3", "160k")
+    elif track in INSTRUMENT_TRACKS:
+        inst_wav = stems_dir / "instruments" / f"{track}.wav"
+        if not inst_wav.exists():
+            raise HTTPException(status_code=404, detail="這首歌還沒分離樂器。")
+        path = await run_in_threadpool(_ensure_stream_mp3, inst_wav, exports_dir / f"stream_{track}.mp3", "160k")
     else:  # synth
         synth_wav = exports_dir / "drums_synth.wav"
         if not synth_wav.exists():
