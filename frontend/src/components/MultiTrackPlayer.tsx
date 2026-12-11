@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Bell,
   Disc3,
   Loader2,
+  Minus,
   Pause,
   Play,
+  Plus,
   Repeat,
   SlidersHorizontal,
   Square,
@@ -13,13 +15,24 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { mediaUrl, type MediaTrack } from "../api/client";
+import { customMixUrl, mediaUrl, type MediaTrack, type MixEntry } from "../api/client";
 import { findBarIndexAt, playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
 import type { DrumKitOption, LoopRange, ScoreDocument } from "../types/score";
 
-const SPEED_OPTIONS = [0.5, 0.6, 0.75, 1.0];
+const MIN_RATE = 0.1;
+const RATE_STEP = 0.05;
+const MOBILE_SPEED_CYCLE = [1.0, 0.75, 0.5, 0.25];
 const METRO_LOOKAHEAD_SEC = 0.12;
 const TRAINER_STEP = 0.05;
+const MIX_RELOAD_DEBOUNCE_MS = 600;
+
+function clampRate(rate: number): number {
+  return Math.min(1, Math.max(MIN_RATE, Math.round(rate * 100) / 100));
+}
+
+function isSlowRate(rate: number): boolean {
+  return rate < 0.995;
+}
 
 type TrackKey = "original" | "drums" | "no_drums" | "synth";
 type MixerChannelKey = TrackKey | "metronome";
@@ -45,9 +58,11 @@ interface MultiTrackPlayerProps {
   switchingKit?: boolean;
   onSwitchDrumKit?: (kitId: string) => void;
   loopRange: LoopRange | null;
+  loopPendingStart: number | null;
   playbackRate: number;
   isMobile?: boolean;
   onPlaybackRateChange: (rate: number) => void;
+  onSetLoopPoint: (point: "A" | "B", barNum: number) => void;
   onClearLoop: () => void;
   seekRequest: { sec: number; seq: number } | null;
   playRequestSeq: number;
@@ -202,9 +217,11 @@ export function MultiTrackPlayer({
   switchingKit = false,
   onSwitchDrumKit,
   loopRange,
+  loopPendingStart,
   playbackRate,
   isMobile = false,
   onPlaybackRateChange,
+  onSetLoopPoint,
   onClearLoop,
   seekRequest,
   playRequestSeq,
@@ -235,6 +252,11 @@ export function MultiTrackPlayer({
     rate: 1.0,
   });
   const playSessionRef = useRef<number>(0);
+  // Decoded buffers only drive custom playback at 1x: AudioBufferSourceNode speed also shifts pitch, so a slowed
+  // custom mix is rendered server-side and time-stretched by the media element like the presets.
+  const webAudioRef = useRef(false);
+  const mixReloadTimerRef = useRef<number | null>(null);
+  const prevRateRef = useRef(playbackRate);
 
   const rafRef = useRef<number | null>(null);
   const nextBeatIdxRef = useRef<number>(0);
@@ -264,6 +286,8 @@ export function MultiTrackPlayer({
   trainerRef.current = trainer;
   const onRateChangeRef = useRef(onPlaybackRateChange);
   onRateChangeRef.current = onPlaybackRateChange;
+  const onSetLoopPointRef = useRef(onSetLoopPoint);
+  onSetLoopPointRef.current = onSetLoopPoint;
 
   function ensureAudioContext(): AudioContext {
     if (!audioCtxRef.current) {
@@ -323,10 +347,13 @@ export function MultiTrackPlayer({
   }
 
   function getCurrentClockSec(): number {
-    if (playModeRef.current === "custom") {
+    if (webAudioRef.current) {
       return getCustomClockSec();
     }
     const el = singleAudioRef.current;
+    if (pendingPresetSeekRef.current !== null && (!el || el.readyState < 1)) {
+      return pendingPresetSeekRef.current;
+    }
     if (el) {
       return Math.max(0, Math.min(el.currentTime || 0, durationRef.current));
     }
@@ -348,6 +375,31 @@ export function MultiTrackPlayer({
   function presetTrackUrl(mode: PresetMode, targetSongId = songId, targetRev = synthRev): string {
     const spec = PRESET_SPECS[mode];
     return mediaUrl(targetSongId, spec.track, spec.usesSynth ? targetRev : 0);
+  }
+
+  function customMixUrlFor(chs: ChannelConfig[]): string {
+    const entries: MixEntry[] = AUDIO_TRACKS.filter((k) => isTrackAudible(chs, k)).map((k) => {
+      const ch = chs.find((c) => c.key === k);
+      return { track: k, gain: ch?.volume ?? 0, pan: ch?.pan ?? 0 };
+    });
+    return customMixUrl(songIdRef.current, entries.length ? entries : [{ track: "original", gain: 0, pan: 0 }], synthRevRef.current);
+  }
+
+  function scheduleMixReload() {
+    if (mixReloadTimerRef.current !== null) window.clearTimeout(mixReloadTimerRef.current);
+    mixReloadTimerRef.current = window.setTimeout(() => {
+      mixReloadTimerRef.current = null;
+      if (playModeRef.current !== "custom" || webAudioRef.current) return;
+      const url = customMixUrlFor(channelsRef.current);
+      if (url !== loadedSrcRef.current) loadSingleAudioUrl(url, getCurrentClockSec(), isPlayingRef.current);
+    }, MIX_RELOAD_DEBOUNCE_MS);
+  }
+
+  function cancelMixReload() {
+    if (mixReloadTimerRef.current !== null) {
+      window.clearTimeout(mixReloadTimerRef.current);
+      mixReloadTimerRef.current = null;
+    }
   }
 
   function loadSingleAudioUrl(url: string, targetTime: number, shouldPlay: boolean) {
@@ -372,7 +424,18 @@ export function MultiTrackPlayer({
 
     loadedSrcRef.current = url;
     pendingPresetSeekRef.current = clamped;
+    setLoadingCustom(true);
+    const onError = () => {
+      if (loadedSrcRef.current !== url) return;
+      pendingPresetSeekRef.current = null;
+      setLoadingCustom(false);
+      pausePlayback();
+    };
     const onLoaded = () => {
+      el.removeEventListener("error", onError);
+      // A source replaced (or handed back to Web Audio) before its metadata arrived must not seek or start.
+      if (loadedSrcRef.current !== url) return;
+      setLoadingCustom(false);
       const target = pendingPresetSeekRef.current ?? clamped;
       pendingPresetSeekRef.current = null;
       if (Math.abs(el.currentTime - target) > 0.03) {
@@ -381,11 +444,13 @@ export function MultiTrackPlayer({
       el.playbackRate = playbackRateRef.current;
       el.preservesPitch = true;
       (el as unknown as { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
-      if (shouldPlay || isPlayingRef.current) {
+      // A mix render can take a couple of seconds; follow a pause pressed meanwhile.
+      if (isPlayingRef.current) {
         void el.play().catch(() => {});
       }
     };
     el.addEventListener("loadedmetadata", onLoaded, { once: true });
+    el.addEventListener("error", onError, { once: true });
     el.src = url;
     el.load();
   }
@@ -487,6 +552,7 @@ export function MultiTrackPlayer({
       playSessionRef.current++;
       stopCustomSources();
       if (countInTimerRef.current !== null) window.clearTimeout(countInTimerRef.current);
+      if (mixReloadTimerRef.current !== null) window.clearTimeout(mixReloadTimerRef.current);
       audioCtxRef.current?.close().catch(() => {});
     };
   }, []);
@@ -498,6 +564,8 @@ export function MultiTrackPlayer({
 
     playSessionRef.current++;
     stopCustomSources();
+    webAudioRef.current = false;
+    cancelMixReload();
     cancelCountIn();
     buffersRef.current.clear();
     loadedSrcRef.current = "";
@@ -532,39 +600,52 @@ export function MultiTrackPlayer({
           buffersRef.current.delete(cacheKey);
         }
       }
-      if (playMode === "custom" && isPlayingRef.current) {
+      if (webAudioRef.current && isPlayingRef.current) {
         void startCustomWebAudio(getCustomClockSec(), channelsRef.current);
       }
     }
 
-    if (playMode !== "custom") {
-      const nextUrl = presetTrackUrl(playMode, songId, synthRev);
-      if (loadedSrcRef.current !== nextUrl) {
-        loadSingleAudioUrl(nextUrl, getCurrentClockSec(), isPlayingRef.current);
-      }
+    if (webAudioRef.current) return;
+    if (playMode === "custom") {
+      scheduleMixReload();
+      return;
+    }
+    const nextUrl = presetTrackUrl(playMode, songId, synthRev);
+    if (loadedSrcRef.current !== nextUrl) {
+      loadSingleAudioUrl(nextUrl, getCurrentClockSec(), isPlayingRef.current);
     }
   }, [songId, playMode, synthRev]);
 
-  // Update playback rate dynamically on both modes
-  useEffect(() => {
-    if (playModeRef.current === "custom") {
-      if (isPlayingRef.current && audioCtxRef.current) {
-        const now = audioCtxRef.current.currentTime;
-        const curSec = getCustomClockSec();
-        customAnchorRef.current = { ctxTime: now, offsetSec: curSec, rate: playbackRate };
-        for (const key of AUDIO_TRACKS) {
-          const src = activeSourcesRef.current[key];
-          if (src) src.playbackRate.value = playbackRate;
-        }
-      } else {
-        customAnchorRef.current.rate = playbackRate;
-      }
-    }
+  // Apply the rate; in the custom mixer, crossing 1x swaps the live Web Audio engine and the rendered mix.
+  useLayoutEffect(() => {
+    const prevRate = prevRateRef.current;
+    prevRateRef.current = playbackRate;
     const el = singleAudioRef.current;
     if (el) {
       el.playbackRate = playbackRate;
       el.preservesPitch = true;
       (el as unknown as { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
+    }
+    if (playModeRef.current !== "custom" || isSlowRate(prevRate) === isSlowRate(playbackRate)) return;
+
+    const playing = isPlayingRef.current;
+    if (isSlowRate(playbackRate)) {
+      const cur = getCustomClockSec();
+      playSessionRef.current++;
+      stopCustomSources();
+      setLoadingCustom(false);
+      webAudioRef.current = false;
+      loadSingleAudioUrl(customMixUrlFor(channelsRef.current), cur, playing);
+    } else {
+      cancelMixReload();
+      const cur = getCurrentClockSec();
+      el?.pause();
+      loadedSrcRef.current = "";
+      pendingPresetSeekRef.current = null;
+      setLoadingCustom(false);
+      webAudioRef.current = true;
+      customAnchorRef.current = { ctxTime: 0, offsetSec: cur, rate: playbackRate };
+      if (playing) void startCustomWebAudio(cur, channelsRef.current);
     }
   }, [playbackRate]);
 
@@ -590,7 +671,7 @@ export function MultiTrackPlayer({
     nextBeatIdxRef.current = firstBeatAtOrAfter(scoreRef.current.beats, clamped);
     playbackClock.set(clamped);
 
-    if (playModeRef.current === "custom") {
+    if (webAudioRef.current) {
       if (isPlayingRef.current) {
         void startCustomWebAudio(clamped, channelsRef.current);
       } else {
@@ -610,7 +691,7 @@ export function MultiTrackPlayer({
   }
 
   function startPlaybackNow() {
-    if (playModeRef.current === "custom") {
+    if (webAudioRef.current) {
       if (isPlayingRef.current) return;
       void startCustomWebAudio(customAnchorRef.current.offsetSec, channelsRef.current);
       return;
@@ -673,7 +754,7 @@ export function MultiTrackPlayer({
 
   function pausePlayback() {
     cancelCountIn();
-    if (playModeRef.current === "custom") {
+    if (webAudioRef.current) {
       const cur = getCustomClockSec();
       playSessionRef.current++;
       stopCustomSources();
@@ -710,15 +791,39 @@ export function MultiTrackPlayer({
   // Spacebar play/pause shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== "Space") return;
+      if (e.code !== "Space" && e.code !== "KeyA" && e.code !== "KeyB") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (document.activeElement?.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") return;
       e.preventDefault();
-      togglePlay();
+      if (e.code === "Space") togglePlay();
+      else setLoopPoint(e.code === "KeyA" ? "A" : "B");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  /** A/B snap to barlines; while playing, a tap a little after (or, for A, just before) a barline means that barline. */
+  function setLoopPoint(point: "A" | "B") {
+    const bars = scoreRef.current.bars;
+    if (!bars.length) return;
+    const sec = getCurrentClockSec();
+    let idx = findBarIndexAt(bars, sec);
+    if (idx < 0) idx = sec < bars[0].start_sec ? 0 : bars.length - 1;
+    const bar = bars[idx];
+    const frac = (sec - bar.start_sec) / Math.max(1e-6, bar.end_sec - bar.start_sec);
+    if (isPlayingRef.current) {
+      if (point === "A" && frac > 0.75 && idx + 1 < bars.length) idx += 1;
+      if (point === "B" && frac < 0.25 && idx > 0) idx -= 1;
+    }
+    onSetLoopPointRef.current(point, bars[idx].bar);
+  }
+
+  useEffect(() => {
+    if (!loopRange || isPlayingRef.current) return;
+    const cur = getCurrentClockSec();
+    if (cur < loopRange.startSec - 0.01 || cur >= loopRange.endSec) seekAll(loopRange.startSec);
+  }, [loopRange?.startSec, loopRange?.endSec]);
 
   function onLoopWrapped() {
     if (!trainerRef.current) return;
@@ -735,10 +840,9 @@ export function MultiTrackPlayer({
 
     const tick = () => {
       const lr = loopRef.current;
-      const mode = playModeRef.current;
       let cur = 0;
 
-      if (mode === "custom") {
+      if (webAudioRef.current) {
         cur = getCustomClockSec();
         if (lr && cur >= lr.endSec - 0.02) {
           cur = lr.startSec;
@@ -755,6 +859,11 @@ export function MultiTrackPlayer({
       } else {
         const el = singleAudioRef.current;
         if (!el) return;
+        if (pendingPresetSeekRef.current !== null && el.readyState < 1) {
+          playbackClock.set(pendingPresetSeekRef.current);
+          rafRef.current = requestAnimationFrame(tick);
+          return;
+        }
         cur = el.currentTime || 0;
         if (lr && cur >= lr.endSec - 0.02) {
           cur = lr.startSec;
@@ -780,8 +889,9 @@ export function MultiTrackPlayer({
         while (idx < beats.length && beats[idx].time_sec <= cur + METRO_LOOKAHEAD_SEC * rate) {
           const bt = beats[idx].time_sec;
           if (bt >= cur - 0.03) {
-            const when =
-              mode === "custom" ? anchor.ctxTime + (bt - anchor.offsetSec) / anchor.rate : ctx.currentTime + (bt - cur) / rate;
+            const when = webAudioRef.current
+              ? anchor.ctxTime + (bt - anchor.offsetSec) / anchor.rate
+              : ctx.currentTime + (bt - cur) / rate;
             triggerMetronomeClick(beats[idx].is_downbeat, metro.volume, metro.pan, when);
           }
           idx++;
@@ -805,10 +915,12 @@ export function MultiTrackPlayer({
     const savedTime = getCurrentClockSec();
     const wasPlaying = isPlayingRef.current;
 
-    if (playModeRef.current === "custom") {
+    cancelMixReload();
+    if (webAudioRef.current) {
       playSessionRef.current++;
       stopCustomSources();
       setLoadingCustom(false);
+      webAudioRef.current = false;
     }
 
     const nextChannels = channelsForPreset(preset, channelsRef.current);
@@ -837,14 +949,22 @@ export function MultiTrackPlayer({
     const savedTime = getCurrentClockSec();
 
     if (playModeRef.current !== "custom") {
-      singleAudioRef.current?.pause();
-      loadedSrcRef.current = "";
       playModeRef.current = "custom";
       setPlayMode("custom");
+      // Slowed: the current stream keeps playing until the playMode effect swaps in the rendered mix.
+      if (isSlowRate(playbackRateRef.current)) return;
+      singleAudioRef.current?.pause();
+      loadedSrcRef.current = "";
+      webAudioRef.current = true;
       customAnchorRef.current = { ctxTime: 0, offsetSec: savedTime, rate: playbackRateRef.current };
       if (wasPlaying) {
         void startCustomWebAudio(savedTime, nextChannels);
       }
+      return;
+    }
+
+    if (!webAudioRef.current) {
+      scheduleMixReload();
       return;
     }
 
@@ -856,10 +976,21 @@ export function MultiTrackPlayer({
   }
 
   function cycleSpeed() {
-    const desc = [1.0, 0.75, 0.6, 0.5];
-    const curIdx = desc.findIndex((r) => Math.abs(playbackRate - r) < 0.02);
-    onPlaybackRateChange(desc[(curIdx + 1) % desc.length]);
+    const curIdx = MOBILE_SPEED_CYCLE.findIndex((r) => Math.abs(playbackRate - r) < 0.02);
+    onPlaybackRateChange(MOBILE_SPEED_CYCLE[(curIdx + 1) % MOBILE_SPEED_CYCLE.length]);
   }
+
+  function cycleLoopAB() {
+    if (loopRange) onClearLoop();
+    else setLoopPoint(loopPendingStart !== null ? "B" : "A");
+  }
+
+  const loopLabel = loopRange
+    ? `${loopRange.startBar}${loopRange.endBar !== loopRange.startBar ? `–${loopRange.endBar}` : ""}`
+    : loopPendingStart !== null
+      ? `${loopPendingStart}–?`
+      : null;
+  const rateLabel = `${Number(playbackRate.toFixed(2))}x`;
 
   const metroChannel = channels.find((c) => c.key === "metronome");
   const metronomeOn = metroChannel ? !metroChannel.muted : false;
@@ -878,7 +1009,7 @@ export function MultiTrackPlayer({
       playsInline
       preload="metadata"
       onEnded={() => {
-        if (playModeRef.current !== "custom") {
+        if (!webAudioRef.current) {
           pausePlayback();
         }
       }}
@@ -917,22 +1048,84 @@ export function MultiTrackPlayer({
     </div>
   );
 
-  const speedChips = (
-    <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-1">
-      {SPEED_OPTIONS.map((r) => (
+  const stepBtn = "p-1 rounded text-slate-400 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer";
+  const speedControl = (
+    <div
+      className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg px-1.5 py-1"
+      title="播放速度 0.1–1.0x（保持音高）"
+    >
+      <button
+        type="button"
+        onClick={() => onPlaybackRateChange(clampRate(playbackRate - RATE_STEP))}
+        disabled={playbackRate <= MIN_RATE}
+        className={stepBtn}
+        aria-label="減速"
+      >
+        <Minus className="w-3.5 h-3.5" />
+      </button>
+      <input
+        type="range"
+        min={MIN_RATE}
+        max={1}
+        step={RATE_STEP}
+        value={playbackRate}
+        onChange={(e) => onPlaybackRateChange(clampRate(parseFloat(e.target.value)))}
+        className={`${isMobile ? "flex-1 h-2" : "w-24 h-1.5"} accent-sky-400 cursor-pointer`}
+        aria-label="播放速度"
+      />
+      <button
+        type="button"
+        onClick={() => onPlaybackRateChange(clampRate(playbackRate + RATE_STEP))}
+        disabled={playbackRate >= 1}
+        className={stepBtn}
+        aria-label="加速"
+      >
+        <Plus className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => onPlaybackRateChange(1)}
+        className={`w-12 text-center rounded py-0.5 text-[11px] font-mono font-bold cursor-pointer ${
+          isSlowRate(playbackRate) ? "text-violet-300 hover:text-white" : "text-slate-300"
+        }`}
+        title="回到原速"
+      >
+        {rateLabel}
+      </button>
+    </div>
+  );
+
+  const abBtn = (active: boolean) =>
+    `px-2.5 py-1.5 font-bold transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+      active ? "bg-sky-500/25 text-sky-200" : "bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800"
+    }`;
+  const abControls = (
+    <div
+      className="flex items-center rounded-lg border border-slate-700 overflow-hidden text-xs"
+      title="A-B 循環：按 A 設起點、按 B 設終點（對齊小節線；快捷鍵 A / B）"
+    >
+      <button type="button" onClick={() => setLoopPoint("A")} className={abBtn(loopLabel !== null)}>
+        A
+      </button>
+      <button
+        type="button"
+        onClick={() => setLoopPoint("B")}
+        disabled={!loopRange && loopPendingStart === null}
+        className={`${abBtn(loopRange !== null)} border-l border-slate-700`}
+      >
+        B
+      </button>
+      {loopLabel && (
         <button
-          key={r}
           type="button"
-          onClick={() => onPlaybackRateChange(r)}
-          className={`px-2 py-1 rounded text-[11px] font-mono font-bold transition cursor-pointer ${
-            Math.abs(playbackRate - r) < 0.01 ? "bg-sky-500 text-slate-950" : "text-slate-400 hover:text-white"
-          }`}
+          onClick={onClearLoop}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 border-l border-slate-700 bg-sky-500/15 text-sky-300 font-semibold hover:bg-sky-500/25 transition cursor-pointer"
+          title="取消循環 (Esc)"
         >
-          {r}x
+          <Repeat className="w-3.5 h-3.5" />
+          Bar {loopLabel}
+          <X className="w-3.5 h-3.5" />
         </button>
-      ))}
-      {!SPEED_OPTIONS.some((r) => Math.abs(playbackRate - r) < 0.01) && (
-        <span className="px-1.5 text-[11px] font-mono font-bold text-violet-300">{playbackRate.toFixed(2)}x</span>
       )}
     </div>
   );
@@ -1086,7 +1279,7 @@ export function MultiTrackPlayer({
         {isMobile && (
           <div className="space-y-2">
             <div className="text-[11px] font-semibold text-slate-400">倍速與練習</div>
-            {speedChips}
+            {speedControl}
             {practiceToggles}
           </div>
         )}
@@ -1124,24 +1317,27 @@ export function MultiTrackPlayer({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              {loopRange && (
-                <button
-                  type="button"
-                  onClick={onClearLoop}
-                  className="inline-flex items-center gap-0.5 px-1.5 py-1.5 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[10px] font-semibold cursor-pointer"
-                  title="取消小節循環"
-                >
-                  <Repeat className="w-3 h-3" />
-                  <span>B{loopRange.startBar}</span>
-                  <X className="w-3 h-3" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={cycleLoopAB}
+                className={`inline-flex items-center gap-0.5 px-1.5 py-1.5 rounded-lg border text-[10px] font-semibold cursor-pointer ${
+                  loopLabel ? "bg-sky-500/20 text-sky-300 border-sky-500/40" : "bg-slate-900 text-slate-300 border-slate-700"
+                }`}
+                aria-label={loopRange ? "取消循環" : loopPendingStart !== null ? "設定循環終點 B" : "設定循環起點 A"}
+              >
+                <Repeat className="w-3 h-3" />
+                <span>{loopRange ? loopLabel : loopPendingStart !== null ? `${loopPendingStart}→B` : "A-B"}</span>
+                {loopRange && <X className="w-3 h-3" />}
+              </button>
               <button
                 type="button"
                 onClick={cycleSpeed}
-                className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono font-bold text-slate-100 min-w-[2.6rem] text-center cursor-pointer"
+                className={`px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono font-bold min-w-[2.6rem] text-center cursor-pointer ${
+                  isSlowRate(playbackRate) ? "text-violet-300" : "text-slate-100"
+                }`}
+                aria-label="切換播放速度（混音面板可細調 0.1–1.0x）"
               >
-                {playbackRate}x
+                {rateLabel}
               </button>
               <button
                 type="button"
@@ -1185,21 +1381,9 @@ export function MultiTrackPlayer({
           <TransportReadout score={score} compact={false} busy={busy} />
         </div>
 
-        {speedChips}
+        {speedControl}
 
-        {loopRange && (
-          <button
-            type="button"
-            onClick={onClearLoop}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/40 text-xs font-semibold hover:bg-sky-500/25 transition cursor-pointer"
-            title="取消循環 (Esc)"
-          >
-            <Repeat className="w-3.5 h-3.5" />
-            Bar {loopRange.startBar}
-            {loopRange.endBar !== loopRange.startBar ? `–${loopRange.endBar}` : ""}
-            <X className="w-3.5 h-3.5" />
-          </button>
-        )}
+        {abControls}
 
         {practiceToggles}
 

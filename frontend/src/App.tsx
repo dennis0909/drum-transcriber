@@ -202,6 +202,7 @@ export function App() {
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [bpmMultiplier, setBpmMultiplier] = useState<1 | 2>(1);
   const [loopRange, setLoopRange] = useState<LoopRange | null>(null);
+  const [loopPendingStart, setLoopPendingStart] = useState<number | null>(null);
   const [seekRequest, setSeekRequest] = useState<{ sec: number; seq: number } | null>(null);
   const [playRequestSeq, setPlayRequestSeq] = useState(0);
   const [focusedBar, setFocusedBar] = useState<number | null>(null);
@@ -225,6 +226,7 @@ export function App() {
     async (songId: string) => {
       setLoadingSong(true);
       setLoopRange(null);
+      setLoopPendingStart(null);
       setEditingBarNum(null);
       setDrafts({});
       setFocusedBar(null);
@@ -395,6 +397,7 @@ export function App() {
   const handleLoopBar = useCallback(
     (bar: BarData, slow: boolean) => {
       setLoopRange({ startBar: bar.bar, endBar: bar.bar, startSec: bar.start_sec, endSec: bar.end_sec });
+      setLoopPendingStart(null);
       setFocusedBar(bar.bar);
       if (slow) setPlaybackRate(0.6);
       seekTo(bar.start_sec);
@@ -406,17 +409,52 @@ export function App() {
   const barsByNum = useMemo(() => new Map((score?.bars ?? []).map((b) => [b.bar, b])), [score]);
   const reviewBars = useMemo(() => (score?.bars ?? []).filter((b) => b.needs_review), [score]);
 
+  const loopBetween = useCallback(
+    (a: number, b: number): LoopRange | null => {
+      const lo = barsByNum.get(Math.min(a, b));
+      const hi = barsByNum.get(Math.max(a, b));
+      return lo && hi ? { startBar: lo.bar, endBar: hi.bar, startSec: lo.start_sec, endSec: hi.end_sec } : null;
+    },
+    [barsByNum]
+  );
+
+  const clearLoop = useCallback(() => {
+    setLoopRange(null);
+    setLoopPendingStart(null);
+  }, []);
+
   const handleSelectBar = useCallback(
     (barNum: number, extendLoop: boolean) => {
       if (extendLoop) {
-        const anchor = loopRange?.startBar ?? focusedBar ?? barNum;
-        const lo = barsByNum.get(Math.min(anchor, barNum));
-        const hi = barsByNum.get(Math.max(anchor, barNum));
-        if (lo && hi) setLoopRange({ startBar: lo.bar, endBar: hi.bar, startSec: lo.start_sec, endSec: hi.end_sec });
+        const range = loopBetween(loopRange?.startBar ?? loopPendingStart ?? focusedBar ?? barNum, barNum);
+        if (range) {
+          setLoopRange(range);
+          setLoopPendingStart(null);
+        }
       }
       setFocusedBar(barNum);
     },
-    [loopRange, focusedBar, barsByNum]
+    [loopRange, loopPendingStart, focusedBar, loopBetween]
+  );
+
+  /** A starts a new loop (or moves the start of the current one); B closes it. */
+  const handleSetLoopPoint = useCallback(
+    (point: "A" | "B", barNum: number) => {
+      if (point === "A") {
+        if (loopRange && barNum <= loopRange.endBar) {
+          setLoopRange(loopBetween(barNum, loopRange.endBar));
+        } else {
+          setLoopRange(null);
+          setLoopPendingStart(barNum);
+        }
+        return;
+      }
+      const start = loopPendingStart ?? loopRange?.startBar;
+      if (start === undefined) return;
+      setLoopRange(loopBetween(start, barNum));
+      setLoopPendingStart(null);
+    },
+    [loopRange, loopPendingStart, loopBetween]
   );
 
   const goToBar = useCallback(
@@ -571,7 +609,7 @@ export function App() {
         if (n !== null && !barsByNum.get(n)?.is_tacet) openEditor(n);
       } else if (e.key === "Escape") {
         if (editingBarNum !== null) setEditingBarNum(null);
-        else if (loopRange) setLoopRange(null);
+        else if (loopRange || loopPendingStart !== null) clearLoop();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -794,7 +832,7 @@ export function App() {
 
               {!isMobileUI && (
                 <p className="text-[11px] text-slate-500 pb-2">
-                  快捷鍵：Space 播放/暫停 · ←/→ 上/下一小節 · J/K 下/上一個待覆核 · L 循環小節 · E 編輯 · Shift+點擊延伸循環 · Esc 關閉
+                  快捷鍵：Space 播放/暫停 · A/B 循環起點/終點 · ←/→ 上/下一小節 · J/K 下/上一個待覆核 · L 循環小節 · E 編輯 · Shift+點擊延伸循環 · Esc 關閉
                 </p>
               )}
             </div>
@@ -817,10 +855,12 @@ export function App() {
             switchingKit={switchingKit}
             onSwitchDrumKit={(kitId) => void handleSwitchDrumKit(kitId)}
             loopRange={loopRange}
+            loopPendingStart={loopPendingStart}
             playbackRate={playbackRate}
             isMobile={isMobileUI}
             onPlaybackRateChange={setPlaybackRate}
-            onClearLoop={() => setLoopRange(null)}
+            onSetLoopPoint={handleSetLoopPoint}
+            onClearLoop={clearLoop}
             seekRequest={seekRequest}
             playRequestSeq={playRequestSeq}
           />

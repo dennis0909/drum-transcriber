@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -10,7 +12,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 from urllib.parse import quote
 
 import librosa
@@ -348,6 +350,71 @@ def _ensure_drums_ab_mp3(drums_wav: Path, synth_wav: Path, dst_mp3: Path) -> Pat
     )
 
 
+CUSTOM_MIX_TRACKS = ("original", "drums", "no_drums", "synth")
+CUSTOM_MIX_KEEP = 4
+
+
+def _parse_custom_mix(spec: str) -> list[tuple[str, float, float]]:
+    """'original:0.78:-0.85,synth:0.95:0.85' -> sorted [(track, gain, pan)], rounded so cache keys repeat."""
+    entries: dict[str, tuple[float, float]] = {}
+    try:
+        for part in spec.split(","):
+            name, gain, pan = part.split(":")
+            g, p = round(float(gain), 2), round(float(pan), 2)
+            if name not in CUSTOM_MIX_TRACKS or not (0.0 <= g <= 2.0 and -1.0 <= p <= 1.0):
+                raise ValueError(part)
+            entries[name] = (g, p)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"混音參數格式錯誤：{spec}") from exc
+    mix = sorted((n, g, p) for n, (g, p) in entries.items())
+    return [m for m in mix if m[1] > 0] or mix[:1]
+
+
+def _stereo_pan_args(gain: float, pan: float) -> str:
+    """ffmpeg pan gains reproducing Web Audio's StereoPannerNode on a stereo input, scaled by gain."""
+    x = pan + 1.0 if pan <= 0 else pan
+    gl, gr = math.cos(x * math.pi / 2), math.sin(x * math.pi / 2)
+    ll, lr, rl, rr = (1.0, gl, 0.0, gr) if pan <= 0 else (gl, 0.0, gr, 1.0)
+    return f"c0={gain * ll:.4f}*c0+{gain * lr:.4f}*c1|c1={gain * rl:.4f}*c0+{gain * rr:.4f}*c1"
+
+
+def _ensure_custom_mix_mp3(project_dir: Path, mix: list[tuple[str, float, float]]) -> Path:
+    """One stereo file for the custom mixer, so slowed playback can use the browser's pitch-preserving stretch."""
+    exports_dir = project_dir / "exports"
+    stems_dir = project_dir / "stems"
+    paths = {"drums": stems_dir / "drums.wav", "no_drums": stems_dir / "no_drums.wav", "synth": exports_dir / "drums_synth.wav"}
+    try:
+        inputs = [_find_source_audio(project_dir) if name == "original" else paths[name] for name, _, _ in mix]
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    missing = [p.name for p in inputs if not p.exists()]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"找不到音軌檔案：{', '.join(missing)}")
+
+    key = hashlib.sha1(",".join(f"{n}:{g}:{p}" for n, g, p in mix).encode()).hexdigest()[:12]
+    chains = [
+        f"[{i}:a]aformat=sample_rates=44100:channel_layouts=stereo,pan=stereo|{_stereo_pan_args(g, p)}[a{i}]"
+        for i, (_, g, p) in enumerate(mix)
+    ]
+    out = "[a0]"
+    if len(mix) > 1:
+        chains.append("".join(f"[a{i}]" for i in range(len(mix))) + f"amix=inputs={len(mix)}:normalize=0[out]")
+        out = "[out]"
+
+    def build(tmp: Path) -> list[str]:
+        args = ["-y", "-hide_banner", "-loglevel", "error"]
+        for path in inputs:
+            args += ["-i", str(path)]
+        return [*args, "-filter_complex", ";".join(chains), "-map", out, "-c:a", "libmp3lame", "-b:a", "160k", str(tmp)]
+
+    path = _transcode_mp3_if_stale(inputs, exports_dir / f"mix_{key}.mp3", build)
+    renders = [f for f in exports_dir.glob("mix_*.mp3") if ".tmp." not in f.name]
+    for old in sorted(renders, key=lambda f: f.stat().st_mtime, reverse=True)[CUSTOM_MIX_KEEP:]:
+        if old != path:
+            old.unlink(missing_ok=True)
+    return path
+
+
 @router.get("/{song_id}/media/{track}")
 async def stream_media_track(
     song_id: str,
@@ -359,14 +426,21 @@ async def stream_media_track(
         "compare_mix",
         "drums_ab",
         "backing_plus_drums",
+        "custom_mix",
     ],
+    mix: Optional[str] = Query(None),
 ) -> FileResponse:
     project_dir = _safe_project_dir(song_id)
     exports_dir = project_dir / "exports"
     stems_dir = project_dir / "stems"
     headers: dict[str, str] = {}
 
-    if track == "compare_mix":
+    if track == "custom_mix":
+        if not mix:
+            raise HTTPException(status_code=400, detail="缺少混音參數。")
+        path = await run_in_threadpool(_ensure_custom_mix_mp3, project_dir, _parse_custom_mix(mix))
+        headers["Cache-Control"] = "no-cache"
+    elif track == "compare_mix":
         path = exports_dir / "compare_mix.mp3"
         headers["Cache-Control"] = "no-cache"
     elif track == "backing_plus_drums":

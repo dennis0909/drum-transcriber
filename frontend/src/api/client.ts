@@ -172,6 +172,19 @@ export function mediaUrl(songId: string, track: MediaTrack, rev = 0): string {
   return rev > 0 ? `${base}?v=${rev}` : base;
 }
 
+export interface MixEntry {
+  track: "original" | "drums" | "no_drums" | "synth";
+  gain: number;
+  pan: number;
+}
+
+/** Server-rendered stereo mix of the custom mixer state (gain/pan per track). */
+export function customMixUrl(songId: string, entries: MixEntry[], rev = 0): string {
+  const mix = entries.map((e) => `${e.track}:${e.gain.toFixed(2)}:${e.pan.toFixed(2)}`).join(",");
+  const base = `/api/songs/${encodeURIComponent(songId)}/media/custom_mix?mix=${encodeURIComponent(mix)}`;
+  return rev > 0 ? `${base}&v=${rev}` : base;
+}
+
 export function exportUrl(
   songId: string,
   kind: "pdf" | "midi" | "compare_mp3" | "backing_plus_mp3" | "html",

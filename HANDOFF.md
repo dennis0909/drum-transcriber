@@ -153,6 +153,7 @@ drum-transcriber/
   - `POST /api/songs/{song_id}/drum-track`（multipart `file`）→ 回傳 JobState（`source_type: "drum_track"`）：自動對齊（±30 秒、相關 < 0.15 拒絕）→ DrumSep → 重跑 Stage 2–5；`DELETE /api/songs/{song_id}/drum-track` → 還原 AI 分軌並重跑。`meta.models_used.drum_source` 標示來源。
   - `GET /api/songs/{song_id}/render-systems`、`GET /api/songs/{song_id}/waveform`
   - `GET /api/songs/{song_id}/media/{track}`、`GET /api/songs/{song_id}/exports/{kind}`
+  - `GET /api/songs/{song_id}/media/custom_mix?mix=original:0.78:-0.85,synth:0.95:0.85` → 依自訂混音（音軌:音量:聲像，聲像公式同 Web Audio StereoPannerNode）由 ffmpeg 混成一軌 mp3，快取為 `exports/mix_<hash>.mp3`（每首保留最新 4 個），供慢速播放用。
 
 ---
 
@@ -196,8 +197,10 @@ drum-transcriber/
 ## 7. 前端架構與操作
 
 - **播放時間**：`hooks/playbackClock.ts` 外部 store；播放器每幀 `playbackClock.set()`，只有播放線（命令式更新）、時間讀數（0.1s）、目前小節（選擇器）會更新。
-- **版面**：頂部精簡標頭（BPM 點擊切 2x、匯出選單）→ 細結構條 → 鼓譜為主體；桌機底部固定播放列（速度、循環、節拍器、預備拍、漸進加速、A/B 試聽、混音側欄）；手機保留底部迷你播放器與混音抽屜。
+- **版面**：頂部精簡標頭（BPM 點擊切 2x、匯出選單）→ 細結構條 → 鼓譜為主體；桌機底部固定播放列（速度滑桿 0.1–1.0x、A-B 循環、節拍器、預備拍、漸進加速、A/B 試聽、混音側欄）；手機保留底部迷你播放器（A-B 單鍵：設 A → 設 B → 取消；速度鍵輪換 1/0.75/0.5/0.25，混音抽屜內可細調）與混音抽屜。
+- **A-B 循環**：起訖對齊小節線。播放中按下時，A 在小節最後 1/4 視為下一小節、B 在小節前 1/4 視為上一小節（反應延遲）；暫停時就是游標所在小節。只設了 A 時顯示「Bar n–?」，B 才生效。
+- **變速與播放引擎**：試聽預設是單一 `<audio>`，以 `preservesPitch` 變速不變調。自訂混音在 1x 用 Web Audio 即時混音；低於 1x 改播伺服器混好的 `custom_mix`（AudioBufferSourceNode 調速會變調），慢速下調混音會延遲約 0.6 秒再重新混音（首次約 1.7 秒）。
 - **編輯**：桌機為底部停靠面板（鼓譜仍可見）；每拍可轉 16 分 / 三連音 / 六連音 / 32 分；複製/貼上/復原；修改先暫存（鼓譜紫框），一次「儲存 n 個小節」只重跑一次 Stage 4–5。
-- **快捷鍵**：Space 播放/暫停、←/→ 上/下一小節、J/K 下/上一個待覆核、L 循環小節、E 編輯、Shift+點擊延伸循環、Esc 關閉、⌘Z 復原（編輯器內）。
+- **快捷鍵**：Space 播放/暫停、A/B 循環起點/終點、←/→ 上/下一小節、J/K 下/上一個待覆核、L 循環小節、E 編輯、Shift+點擊延伸循環、Esc 關閉、⌘Z 復原（編輯器內）。
 - **節拍器**：在 AudioContext 時鐘上預先排程（lookahead 120ms），不再於畫面更新時才觸發。
 - **原始鼓軌**：標頭「上傳原始鼓軌」→ 確認會覆蓋目前鼓譜 → 任務進度（SSE）→ 完成後重新載入；已掛鼓軌時顯示「原始鼓軌採譜｜改回」。
