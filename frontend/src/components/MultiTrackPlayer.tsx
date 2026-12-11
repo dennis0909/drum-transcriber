@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
+  ChevronUp,
   Disc3,
   Loader2,
   Minus,
@@ -182,9 +183,47 @@ function fmtClock(sec: number): string {
   return `${m}:${s}`;
 }
 
-function firstBeatAtOrAfter(beats: ScoreDocument["beats"], sec: number): number {
-  const idx = beats.findIndex((b) => b.time_sec >= sec - 0.001);
-  return idx < 0 ? beats.length : idx;
+type ClickGrid = 4 | 8 | 16;
+/** 0 = beat 1 (accent), 1 = other beats, 2 = 8th "&", 3 = 16th "e"/"a". */
+type ClickLevel = 0 | 1 | 2 | 3;
+interface MetroClick {
+  t: number;
+  level: ClickLevel;
+}
+const CLICK_GRIDS: ClickGrid[] = [4, 8, 16];
+const CLICK_SOUND: Record<ClickLevel, { hz: number; gain: number; dur: number }> = {
+  0: { hz: 1500, gain: 0.5, dur: 0.05 },
+  1: { hz: 1000, gain: 0.32, dur: 0.045 },
+  2: { hz: 760, gain: 0.2, dur: 0.035 },
+  3: { hz: 620, gain: 0.13, dur: 0.03 },
+};
+
+/** Click times on the AI beat grid; 8ths and 16ths split each beat evenly, so they follow tempo drift. */
+function buildClickTrack(beats: ScoreDocument["beats"], grids: ReadonlySet<ClickGrid>): MetroClick[] {
+  const out: MetroClick[] = [];
+  if (grids.size === 0) return out;
+  const eighths = grids.has(8) || grids.has(16);
+  for (let i = 0; i < beats.length; i++) {
+    const t0 = beats[i].time_sec;
+    const span = i + 1 < beats.length ? beats[i + 1].time_sec - t0 : 0;
+    out.push({ t: t0, level: beats[i].is_downbeat ? 0 : 1 });
+    if (!(span > 0 && span < 2)) continue;
+    if (grids.has(16)) out.push({ t: t0 + span / 4, level: 3 });
+    if (eighths) out.push({ t: t0 + span / 2, level: 2 });
+    if (grids.has(16)) out.push({ t: t0 + (3 * span) / 4, level: 3 });
+  }
+  return out;
+}
+
+function firstClickAtOrAfter(clicks: MetroClick[], sec: number): number {
+  let lo = 0;
+  let hi = clicks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (clicks[mid].t < sec - 0.001) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /** Clock + bar/beat readout; re-renders ~10x per second instead of every frame. */
@@ -244,6 +283,9 @@ export function MultiTrackPlayer({
   const [countIn, setCountIn] = useState(false);
   const [countingIn, setCountingIn] = useState(false);
   const [trainer, setTrainer] = useState(false);
+  const [clickGrids, setClickGrids] = useState<ReadonlySet<ClickGrid>>(() => new Set<ClickGrid>([4]));
+  const [metroPanelOpen, setMetroPanelOpen] = useState(false);
+  const metroAnchorRef = useRef<HTMLDivElement | null>(null);
 
   const singleAudioRef = useRef<HTMLAudioElement | null>(null);
   const loadedSrcRef = useRef<string>("");
@@ -269,7 +311,9 @@ export function MultiTrackPlayer({
   const prevRateRef = useRef(playbackRate);
 
   const rafRef = useRef<number | null>(null);
-  const nextBeatIdxRef = useRef<number>(0);
+  const nextClickIdxRef = useRef<number>(0);
+  const lastClickSecRef = useRef<number>(-1);
+  const clickTrackRef = useRef<MetroClick[]>([]);
   const countInTimerRef = useRef<number | null>(null);
 
   const channelsRef = useRef(channels);
@@ -298,6 +342,22 @@ export function MultiTrackPlayer({
   onRateChangeRef.current = onPlaybackRateChange;
   const onSetLoopPointRef = useRef(onSetLoopPoint);
   onSetLoopPointRef.current = onSetLoopPoint;
+
+  const clickTrack = useMemo(() => buildClickTrack(score.beats, clickGrids), [score.beats, clickGrids]);
+  // Swap track and cursor together; continue after the last click already scheduled so none plays twice.
+  useLayoutEffect(() => {
+    clickTrackRef.current = clickTrack;
+    nextClickIdxRef.current = firstClickAtOrAfter(clickTrack, lastClickSecRef.current + 0.002);
+  }, [clickTrack]);
+
+  useEffect(() => {
+    if (!metroPanelOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!metroAnchorRef.current?.contains(e.target as Node)) setMetroPanelOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [metroPanelOpen]);
 
   function ensureAudioContext(): AudioContext {
     if (!audioCtxRef.current) {
@@ -539,7 +599,7 @@ export function MultiTrackPlayer({
       }
 
       customAnchorRef.current = { ctxTime: startAt, offsetSec: clamped, rate };
-      nextBeatIdxRef.current = firstBeatAtOrAfter(scoreRef.current.beats, clamped);
+      resetClickCursor(clamped);
       isPlayingRef.current = true;
       setIsPlaying(true);
     } finally {
@@ -584,7 +644,8 @@ export function MultiTrackPlayer({
     singleAudioRef.current?.pause();
 
     customAnchorRef.current = { ctxTime: 0, offsetSec: 0, rate: playbackRateRef.current };
-    nextBeatIdxRef.current = 0;
+    nextClickIdxRef.current = 0;
+    lastClickSecRef.current = -1;
     isPlayingRef.current = false;
     setIsPlaying(false);
     setLoadingCustom(false);
@@ -659,26 +720,32 @@ export function MultiTrackPlayer({
     }
   }, [playbackRate]);
 
-  function triggerMetronomeClick(isDownbeat: boolean, gainVol: number, panVal: number, when?: number) {
+  function triggerMetronomeClick(level: ClickLevel, gainVol: number, panVal: number, when?: number) {
     const ctx = audioCtxRef.current;
     if (!ctx || ctx.state !== "running") return;
     const at = Math.max(ctx.currentTime, when ?? ctx.currentTime);
+    const snd = CLICK_SOUND[level];
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     const pan = ctx.createStereoPanner();
     osc.type = "triangle";
-    osc.frequency.setValueAtTime(isDownbeat ? 1180 : 820, at);
-    g.gain.setValueAtTime(gainVol * (isDownbeat ? 0.45 : 0.28), at);
-    g.gain.exponentialRampToValueAtTime(0.001, at + 0.045);
+    osc.frequency.setValueAtTime(snd.hz, at);
+    g.gain.setValueAtTime(Math.max(0.0011, gainVol * snd.gain), at);
+    g.gain.exponentialRampToValueAtTime(0.001, at + snd.dur);
     pan.pan.value = panVal;
     osc.connect(g).connect(pan).connect(ctx.destination);
     osc.start(at);
-    osc.stop(at + 0.05);
+    osc.stop(at + snd.dur + 0.005);
+  }
+
+  function resetClickCursor(sec: number) {
+    nextClickIdxRef.current = firstClickAtOrAfter(clickTrackRef.current, sec);
+    lastClickSecRef.current = sec - 0.002;
   }
 
   function seekAll(sec: number) {
     const clamped = Math.max(0, Math.min(sec, durationRef.current));
-    nextBeatIdxRef.current = firstBeatAtOrAfter(scoreRef.current.beats, clamped);
+    resetClickCursor(clamped);
     playbackClock.set(clamped);
 
     if (webAudioRef.current) {
@@ -715,7 +782,7 @@ export function MultiTrackPlayer({
 
     // Invoke el.play() synchronously inside user gesture for reliable mobile Safari playback
     void el.play().catch(() => undefined);
-    nextBeatIdxRef.current = firstBeatAtOrAfter(scoreRef.current.beats, el.currentTime || 0);
+    resetClickCursor(el.currentTime || 0);
     isPlayingRef.current = true;
     setIsPlaying(true);
 
@@ -744,7 +811,7 @@ export function MultiTrackPlayer({
     const metro = channelsRef.current.find((c) => c.key === "metronome");
     const t0 = ctx.currentTime + 0.06;
     for (let k = 0; k < beatsPerBar; k++) {
-      triggerMetronomeClick(k === 0, Math.max(metro?.volume ?? 0.6, 0.6), metro?.pan ?? 0, t0 + k * beatDur);
+      triggerMetronomeClick(k === 0 ? 0 : 1, Math.max(metro?.volume ?? 0.6, 0.6), metro?.pan ?? 0, t0 + k * beatDur);
     }
     setCountingIn(true);
     countInTimerRef.current = window.setTimeout(() => {
@@ -858,7 +925,7 @@ export function MultiTrackPlayer({
           cur = lr.startSec;
           const nowCtx = audioCtxRef.current?.currentTime ?? 0;
           customAnchorRef.current = { ctxTime: nowCtx + 0.04, offsetSec: lr.startSec, rate: playbackRateRef.current };
-          nextBeatIdxRef.current = firstBeatAtOrAfter(scoreRef.current.beats, cur);
+          resetClickCursor(cur);
           void startCustomWebAudio(lr.startSec, channelsRef.current);
           onLoopWrapped();
         } else if (cur >= durationRef.current) {
@@ -878,7 +945,7 @@ export function MultiTrackPlayer({
         if (lr && cur >= lr.endSec - 0.02) {
           cur = lr.startSec;
           el.currentTime = cur;
-          nextBeatIdxRef.current = firstBeatAtOrAfter(scoreRef.current.beats, cur);
+          resetClickCursor(cur);
           onLoopWrapped();
         }
         if (el.ended) {
@@ -888,28 +955,32 @@ export function MultiTrackPlayer({
       }
 
       // Clicks are scheduled ahead on the AudioContext clock (not fired "now" from a frame callback).
-      const beats = scoreRef.current.beats;
+      const clicks = clickTrackRef.current;
       const chs = channelsRef.current;
       const metro = chs.find((c) => c.key === "metronome");
       const ctx = audioCtxRef.current;
       const rate = playbackRateRef.current;
-      let idx = nextBeatIdxRef.current;
+      let idx = nextClickIdxRef.current;
       if (metro && isMetronomeAudible(chs) && ctx && ctx.state === "running") {
         const anchor = customAnchorRef.current;
-        while (idx < beats.length && beats[idx].time_sec <= cur + METRO_LOOKAHEAD_SEC * rate) {
-          const bt = beats[idx].time_sec;
-          if (bt >= cur - 0.03) {
+        while (idx < clicks.length && clicks[idx].t <= cur + METRO_LOOKAHEAD_SEC * rate) {
+          const c = clicks[idx];
+          if (c.t >= cur - 0.03) {
             const when = webAudioRef.current
-              ? anchor.ctxTime + (bt - anchor.offsetSec) / anchor.rate
-              : ctx.currentTime + (bt - cur) / rate;
-            triggerMetronomeClick(beats[idx].is_downbeat, metro.volume, metro.pan, when);
+              ? anchor.ctxTime + (c.t - anchor.offsetSec) / anchor.rate
+              : ctx.currentTime + (c.t - cur) / rate;
+            triggerMetronomeClick(c.level, metro.volume, metro.pan, when);
           }
+          lastClickSecRef.current = c.t;
           idx++;
         }
       } else {
-        while (idx < beats.length && beats[idx].time_sec <= cur) idx++;
+        while (idx < clicks.length && clicks[idx].t <= cur) {
+          lastClickSecRef.current = clicks[idx].t;
+          idx++;
+        }
       }
-      nextBeatIdxRef.current = idx;
+      nextClickIdxRef.current = idx;
 
       playbackClock.set(cur);
       rafRef.current = requestAnimationFrame(tick);
@@ -1031,17 +1102,110 @@ export function MultiTrackPlayer({
       on ? "bg-violet-500/20 text-violet-200 border-violet-400/60" : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
     }`;
 
+  const toggleClickGrid = (g: ClickGrid) =>
+    setClickGrids((prev) => {
+      const next = new Set(prev);
+      if (next.has(g)) next.delete(g);
+      else next.add(g);
+      return next;
+    });
+  const gridLabel = CLICK_GRIDS.filter((g) => clickGrids.has(g)).join("/");
+
+  const metronomeSettings = (
+    <div className="space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-bold text-white flex items-center gap-1.5">
+          <Bell className="w-3.5 h-3.5 text-violet-300" />
+          節拍器
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={metronomeOn}
+          onClick={() => updateChannel("metronome", { muted: metronomeOn })}
+          className={`px-3 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+            metronomeOn ? "bg-violet-500 text-white border-violet-400" : "bg-slate-800 text-slate-300 border-slate-600 hover:text-white"
+          }`}
+        >
+          Click {metronomeOn ? "開" : "關"}
+        </button>
+      </div>
+      <div className="grid grid-cols-3 gap-1">
+        {CLICK_GRIDS.map((g) => (
+          <button
+            key={g}
+            type="button"
+            aria-pressed={clickGrids.has(g)}
+            onClick={() => toggleClickGrid(g)}
+            className={`py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+              clickGrids.has(g) ? "bg-sky-500/20 text-sky-200 border-sky-400/60" : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+            }`}
+          >
+            {g} 分音符
+          </button>
+        ))}
+      </div>
+      <p className="text-[11px] text-slate-400 leading-snug">
+        一小節 {score.meta.beats_per_bar || 4} 拍（{score.meta.time_signature}），第 1 拍重音；可複選，播放中隨時開關。
+      </p>
+      <label className="flex items-center gap-2 text-[11px] text-slate-400">
+        <span className="shrink-0">音量</span>
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.02}
+          value={metroChannel?.volume ?? 0.45}
+          onChange={(e) => updateChannel("metronome", { volume: parseFloat(e.target.value) })}
+          className="w-full accent-violet-400 cursor-pointer h-1.5"
+        />
+      </label>
+    </div>
+  );
+
   const practiceToggles = (
     <div className="flex items-center gap-1.5">
-      <button
-        type="button"
-        onClick={() => updateChannel("metronome", { muted: metronomeOn })}
-        className={toggleClass(metronomeOn)}
-        title="節拍器（依 AI 拍點，預先排程於音訊時鐘）"
-      >
-        <Bell className="w-3.5 h-3.5" />
-        節拍器
-      </button>
+      <div className="relative" ref={metroAnchorRef}>
+        <div
+          className={`flex items-stretch rounded-lg border overflow-hidden text-[11px] font-semibold ${
+            metronomeOn ? "border-violet-400/60" : "border-slate-700"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => updateChannel("metronome", { muted: metronomeOn })}
+            className={`inline-flex items-center gap-1 px-2 py-1.5 transition cursor-pointer ${
+              metronomeOn ? "bg-violet-500/20 text-violet-200" : "bg-slate-900 text-slate-400 hover:text-white"
+            }`}
+            title="節拍器開/關（播放中可切換）"
+          >
+            <Bell className="w-3.5 h-3.5" />
+            節拍器
+            {metronomeOn && gridLabel && <span className="font-mono text-[10px] text-violet-300/90">{gridLabel}</span>}
+          </button>
+          {!isMobile && (
+            <button
+              type="button"
+              onClick={() => setMetroPanelOpen((v) => !v)}
+              aria-expanded={metroPanelOpen}
+              aria-label="節拍器設定"
+              title="節拍器設定：4/8/16 分音符、音量"
+              className={`px-1.5 border-l transition cursor-pointer ${
+                metronomeOn
+                  ? "border-violet-400/40 bg-violet-500/10 text-violet-200"
+                  : "border-slate-700 bg-slate-900 text-slate-400 hover:text-white"
+              }`}
+            >
+              <ChevronUp className={`w-3.5 h-3.5 transition ${metroPanelOpen ? "rotate-180" : ""}`} />
+            </button>
+          )}
+        </div>
+        {metroPanelOpen && !isMobile && (
+          <div className="absolute bottom-full left-0 mb-2 w-72 z-50 rounded-xl border border-slate-700 bg-[#0d1526] shadow-2xl p-3">
+            {metronomeSettings}
+          </div>
+        )}
+      </div>
       <button type="button" onClick={() => setCountIn((v) => !v)} className={toggleClass(countIn)} title="播放前先打一小節預備拍">
         <Timer className="w-3.5 h-3.5" />
         預備拍
@@ -1291,6 +1455,7 @@ export function MultiTrackPlayer({
             <div className="text-[11px] font-semibold text-slate-400">倍速與練習</div>
             {speedControl}
             {practiceToggles}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5">{metronomeSettings}</div>
           </div>
         )}
         {presetsStrip}
