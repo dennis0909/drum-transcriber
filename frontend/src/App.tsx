@@ -42,6 +42,9 @@ import {
   uploadDrumTrack,
   buildStemsPack,
   fetchInstruments,
+  fetchStemFiles,
+  stemFileUrl,
+  type StemFile,
   separateInstruments,
   watchJob,
 } from "./api/client";
@@ -77,16 +80,127 @@ function errMsg(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
+const STEM_LABELS: Record<string, string> = {
+  "01_drums": "鼓",
+  "02_guitar": "吉他",
+  "03_bass": "貝斯",
+  "04_vocals": "人聲",
+  "05_piano": "鋼琴 / 鍵盤",
+  "06_other": "其他",
+  "07_backing_no_drums": "無鼓伴奏",
+  "08_transcribed_drums": "採譜合成鼓",
+  "09_metronome": "節拍器（四分、第 1 拍重音）",
+  "drum_parts-kick": "鼓組：大鼓",
+  "drum_parts-snare": "鼓組：小鼓",
+  "drum_parts-toms": "鼓組：桶鼓",
+  "drum_parts-hh": "鼓組：Hi-Hat",
+  "drum_parts-ride": "鼓組：Ride",
+  "drum_parts-crash": "鼓組：Crash",
+};
+
+function StemFilesDialog({
+  songId,
+  instrumentsProgress,
+  refreshKey,
+  stemsJob,
+  onSeparateInstruments,
+  onStemsPack,
+  onClose,
+}: {
+  songId: string;
+  instrumentsProgress: number | null;
+  refreshKey: number;
+  stemsJob: JobState | null;
+  onSeparateInstruments: () => void;
+  onStemsPack: () => void;
+  onClose: () => void;
+}) {
+  const [data, setData] = useState<{ instruments_ready: boolean; files: StemFile[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setError(null);
+    fetchStemFiles(songId)
+      .then((d) => alive && setData(d))
+      .catch((e) => alive && setError(errMsg(e, "讀取分軌清單失敗")));
+    return () => {
+      alive = false;
+    };
+  }, [songId, refreshKey]);
+  const packing = stemsJob !== null && (stemsJob.status === "queued" || stemsJob.status === "running");
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/60" onClick={onClose} aria-hidden="true" />
+      <div className="relative w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-2xl bg-[#0d1526] border border-slate-700 shadow-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold text-white flex items-center gap-2">
+            <Layers className="w-4 h-4 text-violet-300" />
+            WAV 分軌下載
+          </h3>
+          <button type="button" onClick={onClose} className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer" aria-label="關閉">
+            <XCircle className="w-5 h-5" />
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-400">全部從第 0 秒對齊，44.1kHz 立體聲，直接拖進 DAW 即可。</p>
+        {data && !data.instruments_ready && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-slate-700 p-2.5">
+            <span className="text-[11px] text-slate-400">吉他、貝斯、人聲、鋼琴還沒分離（約 40 秒）。</span>
+            <button
+              type="button"
+              onClick={onSeparateInstruments}
+              disabled={instrumentsProgress !== null}
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-[11px] font-bold cursor-pointer disabled:opacity-70 disabled:cursor-wait"
+            >
+              {instrumentsProgress !== null && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {instrumentsProgress !== null ? `分離中 ${Math.round(instrumentsProgress * 100)}%` : "分離樂器"}
+            </button>
+          </div>
+        )}
+        {error && <p className="text-xs text-rose-300">{error}</p>}
+        {!data && !error && <p className="text-xs text-slate-400 flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />讀取中...</p>}
+        {data && (
+          <ul className="divide-y divide-slate-800 rounded-xl border border-slate-800">
+            {data.files.map((f) => (
+              <li key={f.key} className="flex items-center justify-between gap-2 px-3 py-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-100 truncate">{STEM_LABELS[f.key] ?? f.name}</div>
+                  <div className="text-[10px] text-slate-500 font-mono truncate">{f.name} · {(f.size / 1e6).toFixed(1)} MB</div>
+                </div>
+                <a
+                  href={stemFileUrl(songId, f.key)}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-sky-300"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  下載
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+        <button
+          type="button"
+          onClick={onStemsPack}
+          disabled={packing}
+          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+        >
+          {packing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
+          {packing ? `打包中 ${Math.round((stemsJob?.progress ?? 0) * 100)}%` : "全部打包成一個 zip 下載"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function ExportMenu({
   songId,
   compact,
   stemsJob,
-  onStemsPack,
+  onOpenStems,
 }: {
   songId: string;
   compact: boolean;
   stemsJob: JobState | null;
-  onStemsPack: () => void;
+  onOpenStems: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const packing = stemsJob !== null && (stemsJob.status === "queued" || stemsJob.status === "running");
@@ -126,9 +240,9 @@ function ExportMenu({
               <Headphones className="w-3.5 h-3.5 text-emerald-300" />
               對照 MP3（左原曲 / 右採譜）
             </a>
-            <button type="button" onClick={onStemsPack} disabled={packing} className={`${item} w-full text-left cursor-pointer disabled:opacity-60 disabled:cursor-wait`}>
+            <button type="button" onClick={onOpenStems} className={`${item} w-full text-left cursor-pointer`}>
               <Layers className="w-3.5 h-3.5 text-violet-300" />
-              {packing ? `WAV 分軌包 ${Math.round((stemsJob?.progress ?? 0) * 100)}%` : "WAV 分軌包（鼓 / 吉他 / 貝斯 / 人聲…）"}
+              {packing ? `WAV 分軌（打包中 ${Math.round((stemsJob?.progress ?? 0) * 100)}%）` : "WAV 分軌（鼓 / 吉他 / 貝斯 / 人聲…）"}
             </button>
           </div>
         </>
@@ -248,6 +362,8 @@ export function App() {
   const [stemsJob, setStemsJob] = useState<JobState | null>(null);
   const [instrumentsReady, setInstrumentsReady] = useState(false);
   const [instrumentsJob, setInstrumentsJob] = useState<JobState | null>(null);
+  const [stemsDialogOpen, setStemsDialogOpen] = useState(false);
+  const [stemsListRev, setStemsListRev] = useState(0);
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
 
@@ -611,6 +727,7 @@ export function App() {
         if (next.status === "done") {
           setInstrumentsJob(null);
           if (selectedIdRef.current === songId) setInstrumentsReady(true);
+          setStemsListRev((r) => r + 1);
           notify(next.message);
         } else if (next.status === "error") {
           setInstrumentsJob(null);
@@ -900,7 +1017,7 @@ export function App() {
                     songId={selectedId}
                     compact={isMobileUI}
                     stemsJob={stemsJob && stemsJob.project_id === selectedId ? stemsJob : null}
-                    onStemsPack={() => void handleStemsPack()}
+                    onOpenStems={() => setStemsDialogOpen(true)}
                   />
                 </div>
               </header>
@@ -977,6 +1094,18 @@ export function App() {
       </main>
 
       {showWorkbench && isMobileUI && editorPanel}
+
+      {stemsDialogOpen && selectedId && (
+        <StemFilesDialog
+          songId={selectedId}
+          refreshKey={stemsListRev}
+          instrumentsProgress={instrumentsJob && instrumentsJob.project_id === selectedId ? instrumentsJob.progress : null}
+          stemsJob={stemsJob && stemsJob.project_id === selectedId ? stemsJob : null}
+          onSeparateInstruments={() => void handleSeparateInstruments()}
+          onStemsPack={() => void handleStemsPack()}
+          onClose={() => setStemsDialogOpen(false)}
+        />
+      )}
 
       {toast && (
         <div

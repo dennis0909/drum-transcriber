@@ -24,7 +24,7 @@ from pydantic import BaseModel
 
 from app.api.job_manager import JobState, get_projects_root, job_manager
 from app.api.jobs import ALLOWED_AUDIO_EXTS
-from app.pipeline.stems_pack import instruments_ready
+from app.pipeline.stems_pack import instruments_ready, pack_entries, render_metronome_wav
 from app.api.library_store import VALID_SONG_ID_RE, load_library_state, remove_song_from_library
 from app.models.score import BarData, ScoreDocument
 from app.pipeline.orchestrator import _find_source_audio, re_export_project, re_synth_project
@@ -212,6 +212,38 @@ async def separate_song_instruments(song_id: str) -> JobState:
     """Guitar / bass / vocals / piano / other for the mixer (Demucs htdemucs_6s, about 40 s per song)."""
     project_dir = _safe_project_dir(song_id)
     return job_manager.submit_instruments_job(song_id, _load_score(project_dir).meta.title)
+
+
+def _stem_file_key(name: str) -> str:
+    return name.removesuffix(".wav").replace("/", "-")
+
+
+def _title_for_file(project_dir: Path, song_id: str) -> str:
+    return re.sub(r'[\\/:*?"<>|]+', "_", _load_score(project_dir).meta.title).strip() or song_id
+
+
+@router.get("/{song_id}/stems-files")
+async def list_stem_files(song_id: str) -> dict:
+    """Every WAV of the stem pack as a separate download (the metronome track is rendered on demand)."""
+    project_dir = _safe_project_dir(song_id)
+    await run_in_threadpool(render_metronome_wav, project_dir)
+    files = [
+        {"key": _stem_file_key(name), "name": name, "size": path.stat().st_size}
+        for path, name in pack_entries(project_dir)
+    ]
+    return {"instruments_ready": instruments_ready(project_dir), "files": files}
+
+
+@router.get("/{song_id}/stems-files/{key}")
+async def download_stem_file(song_id: str, key: str) -> FileResponse:
+    project_dir = _safe_project_dir(song_id)
+    match = next(((p, n) for p, n in pack_entries(project_dir) if _stem_file_key(n) == key), None)
+    if match is None:
+        raise HTTPException(status_code=404, detail=f"找不到分軌：{key}")
+    path, name = match
+    dl_name = f"{_title_for_file(project_dir, song_id)}_{name.replace('/', '_')}"
+    headers = {"Content-Disposition": f"attachment; filename=\"stem.wav\"; filename*=UTF-8''{quote(dl_name)}"}
+    return FileResponse(path=path, media_type="audio/wav", headers=headers)
 
 
 @router.post("/{song_id}/stems-pack", response_model=JobState)

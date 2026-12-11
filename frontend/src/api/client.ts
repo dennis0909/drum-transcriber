@@ -146,6 +146,20 @@ export function uploadDrumTrack(songId: string, file: File): Promise<JobState> {
   return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/drum-track`, { method: "POST", body: form });
 }
 
+export interface StemFile {
+  key: string;
+  name: string;
+  size: number;
+}
+
+export function fetchStemFiles(songId: string): Promise<{ instruments_ready: boolean; files: StemFile[] }> {
+  return jsonFetch(`/api/songs/${encodeURIComponent(songId)}/stems-files`);
+}
+
+export function stemFileUrl(songId: string, key: string): string {
+  return `/api/songs/${encodeURIComponent(songId)}/stems-files/${encodeURIComponent(key)}`;
+}
+
 export function fetchInstruments(songId: string): Promise<{ available: boolean }> {
   return jsonFetch<{ available: boolean }>(`/api/songs/${encodeURIComponent(songId)}/instruments`);
 }
