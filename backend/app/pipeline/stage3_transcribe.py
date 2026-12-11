@@ -22,7 +22,7 @@ from app.models.score import (
     TupletGroup,
     VoiceCode,
 )
-from app.pipeline.adtof_adapter import ADTOF_FPS, DEFAULT_THRESHOLDS, run_adtof_on_drums
+from app.pipeline.adtof_adapter import ADTOF_FPS, run_adtof_on_drums
 
 logger = logging.getLogger(__name__)
 
@@ -30,19 +30,7 @@ SR_ANALYSIS = 44100
 HOP_ONSET = 128  # ~2.90 ms at 44100 Hz
 
 # Minimum ADTOF frame activation (sub-threshold) a stem-only rescue must show for its own family.
-RESCUE_MIN_ACT: dict[str, float] = {"BD": 0.06, "SD": 0.0, "SG": 0.08, "TT": 0.10, "CYM": 0.06}
-# On an isolated drum recording nothing masks ADTOF, so a drum stroke found only in a stem needs what ADTOF itself
-# needs to report one; below that it was always bleed or sympathetic ring (snare wires or a tom under the kick).
-RESCUE_MIN_ACT_CLEAN: dict[str, float] = {
-    "BD": DEFAULT_THRESHOLDS["kick"],
-    "SD": DEFAULT_THRESHOLDS["snare"],
-    "SG": DEFAULT_THRESHOLDS["snare"],
-    "TT": DEFAULT_THRESHOLDS["toms"],
-    "CYM": RESCUE_MIN_ACT["CYM"],
-}
-# Two strokes on one drum closer than this fraction of a 32nd cannot be written as 32nds: a grace stroke and its
-# main stroke (flam, drag, a kick slid into the beat).
-GRACE_MAX_32ND = 0.7
+RESCUE_MIN_ACT: dict[str, float] = {"BD": 0.06, "SG": 0.08, "TT": 0.10, "CYM": 0.06}
 # Stem routing errors: MDX23C sometimes puts rack toms in the snare stem; ADTOF decides the family.
 TOM_REROUTE_MIN_TT = 0.40
 TOM_REROUTE_TT_OVER_SD = 1.5
@@ -149,14 +137,9 @@ class _Evidence:
 
     _COL = {"BD": 0, "SD": 1, "TT": 2, "HH": 3, "CY": 4}
 
-    def __init__(self, act: Optional[np.ndarray], fps: int = ADTOF_FPS, unmasked: bool = False) -> None:
+    def __init__(self, act: Optional[np.ndarray], fps: int = ADTOF_FPS) -> None:
         self.act = act
         self.fps = fps
-        self.unmasked = unmasked
-
-    def rescue_min(self, key: str) -> float:
-        """Activation a stem-only stroke needs; higher when the drums were recorded in isolation."""
-        return (RESCUE_MIN_ACT_CLEAN if self.unmasked else RESCUE_MIN_ACT)[key]
 
     @property
     def available(self) -> bool:
@@ -1232,7 +1215,7 @@ def _fuse_kick_hits(
 
         adtof_times_sorted = sorted(adtof_times_raw)
         for t, pk, rw in raw_kick:
-            if ev.at(t, "BD") < ev.rescue_min("BD"):
+            if ev.at(t, "BD") < RESCUE_MIN_ACT["BD"]:
                 continue
             if pk >= 0.28 * kick_p95 and not _has_concurrent_hit(t, adtof_times_sorted, 0.045):
                 k_pre = _window_rms(y_kick_f, sr, t - 0.022, 12.0, 12.0)
@@ -1305,11 +1288,7 @@ def _fuse_snare_hits(
 
         adtof_times_sorted = sorted(adtof_times)
         for t, pk, rw in raw_snare:
-            if (
-                pk >= 0.26 * snare_p95
-                and not _has_concurrent_hit(t, adtof_times_sorted, 0.045)
-                and ev.at(t, "SD") >= ev.rescue_min("SD")
-            ):
+            if pk >= 0.26 * snare_p95 and not _has_concurrent_hit(t, adtof_times_sorted, 0.045):
                 s_pre = _window_rms(y_snare_f, sr, t - 0.022, 12.0, 12.0)
                 s_att = _window_rms(y_snare_f, sr, t + 0.015, 15.0, 18.0)
                 if s_att >= 1.50 * max(s_pre, 1e-4):
@@ -1365,7 +1344,7 @@ def _fuse_snare_hits(
             conf = max(0.90, base_conf)
         elif pk < 0.42 * snare_med:
             # A quiet stem onset that ADTOF does not hear as a snare is bleed, not a ghost note.
-            if ev.at(t, "SD") < ev.rescue_min("SG"):
+            if ev.at(t, "SD") < RESCUE_MIN_ACT["SG"]:
                 continue
             voice = "SG"
             conf = 0.78
@@ -1480,7 +1459,7 @@ def _fuse_tom_hits(
         dedup_tol = 0.036 if pk >= 1.5 * tom_floor else 0.055
         if adtof_toms is not None and _has_concurrent_hit(t, adtof_times_sorted, dedup_tol):
             continue
-        if ev.at(t, "TT") < ev.rescue_min("TT"):
+        if ev.at(t, "TT") < RESCUE_MIN_ACT["TT"]:
             continue
         near_prev = [pt for pt in adtof_times_sorted if 0.0 < (t - pt) <= 0.12]
         if near_prev:
@@ -2221,44 +2200,6 @@ def _demote_hat_like_crashes(
     return out
 
 
-def _merge_grace_strokes(hits: list[RawHit], bar_frames: list[dict], ev: _Evidence) -> list[RawHit]:
-    """Keep one note for two strokes on the same drum closer than GRACE_MAX_32ND of the local 32nd.
-
-    The grid cannot hold them apart (they would read as a 32nd pair); the kept stroke is the one ADTOF hears more
-    strongly, which on the isolated drum track was always the one the reference marks.
-    """
-    drum_of = {"BD": "BD", "SD": "SN", "SR": "SN", "SG": "SN", "T1": "T1", "T2": "T2", "FT": "FT"}
-    fam_of = {"BD": "BD", "SN": "SD", "T1": "TT", "T2": "TT", "FT": "TT"}
-    starts = [bf["start_sec"] for bf in bar_frames]
-
-    def d32(t: float) -> float:
-        bf = bar_frames[max(0, bisect.bisect_right(starts, t) - 1)]
-        return (bf["end_sec"] - bf["start_sec"]) / max(1, len(bf["beat_times"])) / 8.0
-
-    by_drum: dict[str, list[int]] = {}
-    for i, h in enumerate(hits):
-        if h.voice in drum_of:
-            by_drum.setdefault(drum_of[h.voice], []).append(i)
-    drop: set[int] = set()
-    for drum, idxs in by_drum.items():
-        idxs.sort(key=lambda i: hits[i].time_sec)
-
-        def strength(i: int, fam: str = fam_of[drum]) -> tuple[float, float]:
-            return ev.at(hits[i].time_sec, fam, win=0.02), hits[i].rms_win
-
-        prev: Optional[int] = None
-        for i in idxs:
-            if prev is not None and hits[i].time_sec - hits[prev].time_sec < GRACE_MAX_32ND * d32(hits[i].time_sec):
-                if strength(i) > strength(prev):
-                    drop.add(prev)
-                    prev = i
-                else:
-                    drop.add(i)
-                continue
-            prev = i
-    return [h for i, h in enumerate(hits) if i not in drop]
-
-
 def _bar_dominant_cymbal(
     bar: BarData,
     keep_voices: tuple[str, ...],
@@ -2883,7 +2824,7 @@ def transcribe_drums(
 
     adtof_out = run_adtof_on_drums(stems["drums"]) if "drums" in stems else None
     adtof_hits = adtof_out.peaks if adtof_out is not None else None
-    ev = _Evidence(adtof_out.act if adtof_out is not None else None, unmasked=clean_drums)
+    ev = _Evidence(adtof_out.act if adtof_out is not None else None)
 
     if models_used_out is not None:
         models_used_out["drum_transcriber"] = (
@@ -3083,7 +3024,6 @@ def transcribe_drums(
         progress_cb("Stage 3: 正在依動態節拍量化、辨識三連音並套用四肢約束...", 0.85)
 
     hc_p95 = max(_active_peak_p95(audio["hh"] + audio["crash"] + audio["ride"], SR_ANALYSIS, active_intervals), hh_p95, 0.01)
-    all_hits = _merge_grace_strokes(all_hits, bar_frames, ev)
     bars = _quantize_bars(all_hits, bar_frames, beats_per_bar=beats_per_bar)
     _recover_wash_cymbal_beats(
         bars,
