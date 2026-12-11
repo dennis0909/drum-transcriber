@@ -98,8 +98,11 @@ export function saveScore(songId: string, score: ScoreDocument, reexport = true)
   );
 }
 
-export function fetchRenderSystems(songId: string): Promise<RenderSystemsPayload> {
-  return jsonFetch<RenderSystemsPayload>(`/api/songs/${encodeURIComponent(songId)}/render-systems`);
+/** "bars": up to 4 bars per row (as in the PDF); "bar": one bar per row; "half": 2 beats per row. */
+export type ScoreLayout = "bars" | "bar" | "half";
+
+export function fetchRenderSystems(songId: string, layout: ScoreLayout = "bars"): Promise<RenderSystemsPayload> {
+  return jsonFetch<RenderSystemsPayload>(`/api/songs/${encodeURIComponent(songId)}/render-systems?layout=${layout}`);
 }
 
 export function fetchWaveform(songId: string): Promise<WaveformData> {

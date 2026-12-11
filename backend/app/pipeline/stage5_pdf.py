@@ -362,8 +362,9 @@ def render_system(
     time_sig: str,
     beats_per_bar: int,
     is_first_system: bool = False,
+    width: float = 940.0,
 ) -> str:
-    W = 940
+    W = width
     Y0 = 58.0
     H = 138.0
     left_pad = 58.0 if is_first_system else 36.0
@@ -391,7 +392,12 @@ def render_system(
         bx = left_pad + idx * bar_w
         bx_end = bx + bar_w
 
-        b_label = f"{b['bar']}–{b['bar_end']}" if "bar_end" in b else str(b["bar"])
+        if "bar_end" in b:
+            b_label = f"{b['bar']}–{b['bar_end']}"
+        elif b.get("beat_offset"):
+            b_label = f"{b['bar']}·{b['beat_offset'] + 1}"
+        else:
+            b_label = str(b["bar"])
         parts.append(f'<text x="{bx+4:.1f}" y="{Y0-28:.1f}" font-size="9.5" font-weight="600" fill="#475569" font-family="sans-serif">{b_label}</text>')
 
         if b.get("needs_review"):
@@ -424,11 +430,12 @@ def render_system(
             parts.append(f'<text x="{rmid:.1f}" y="{Y0+46:.1f}" text-anchor="middle" font-size="9.5" font-style="italic" fill="#64748b" font-family="sans-serif">Tacet (無鼓)</text>')
         else:
             inner_pad = BAR_INNER_PAD
-            beat_w = (bar_w - 2 * inner_pad) / max(1, beats_per_bar)
+            item_beats = b.get("n_beats", beats_per_bar)
+            beat_w = (bar_w - 2 * inner_pad) / max(1, item_beats)
             trip_by_beat = {t["beat"]: t for t in b.get("tuplets", [])}
             slots = b["slots"]
 
-            for beat in range(beats_per_bar):
+            for beat in range(item_beats):
                 beat_x0 = bx + inner_pad + beat * beat_w
                 if beat in trip_by_beat:
                     t_obj = trip_by_beat[beat]
@@ -444,7 +451,9 @@ def render_system(
                     if any(lo_hits):
                         parts.append(render_beat_voice(lo_hits, xs, Y0, stem_up=False))
 
-        if b.get("end_bar"):
+        if b.get("mid_split"):
+            parts.append(f'<line x1="{bx_end:.1f}" y1="{Y0:.1f}" x2="{bx_end:.1f}" y2="{Y0+4*LS:.1f}" stroke="#94a3b8" stroke-width="1.0" stroke-dasharray="3 3"/>')
+        elif b.get("end_bar"):
             parts.append(f'<line x1="{bx_end-5:.1f}" y1="{Y0:.1f}" x2="{bx_end-5:.1f}" y2="{Y0+4*LS:.1f}" stroke="#111" stroke-width="1.2"/>')
             parts.append(f'<line x1="{bx_end:.1f}" y1="{Y0:.1f}" x2="{bx_end:.1f}" y2="{Y0+4*LS:.1f}" stroke="#111" stroke-width="4.0"/>')
         elif b.get("double_bar"):
@@ -557,13 +566,51 @@ def _pack_systems_and_pages(items: list[dict]) -> tuple[list[list[dict]], list[l
     return systems, pages
 
 
-def render_score_systems_payload(score: ScoreDocument) -> dict:
-    """Return vector SVG systems and exact bar geometry coordinates for interactive Web UI."""
+# Web score layouts: (beats per row, viewBox width). Narrower viewBoxes scale up, so fewer beats per row read larger.
+SCORE_LAYOUTS: dict[str, tuple[Optional[int], float]] = {"bars": (None, 940.0), "bar": (0, 574.0), "half": (2, 394.0)}
+
+
+def _split_into_beat_rows(items: list[dict], beats_per_bar: int, chunk: int) -> list[list[dict]]:
+    """One row per bar (chunk 0) or per `chunk` beats; tacet runs stay one row. Section/cue labels stay on the
+    first part of a bar, closing barlines on the last; inner splits get a dashed line."""
+    rows: list[list[dict]] = []
+    for item in items:
+        if item.get("rest_bars") or chunk <= 0:
+            rows.append([item])
+            continue
+        n_beats = max(1, len(item["slots"]) // 4) if item.get("slots") else beats_per_bar
+        for c0 in range(0, n_beats, chunk):
+            c1 = min(n_beats, c0 + chunk)
+            part = {
+                "bar": item["bar"],
+                "slots": item["slots"][c0 * 4 : c1 * 4],
+                "tuplets": [{**t, "beat": t["beat"] - c0} for t in item.get("tuplets", []) if c0 <= t["beat"] < c1],
+                "n_beats": c1 - c0,
+                "beat_offset": c0,
+            }
+            if c0 == 0:
+                part.update({k: item.get(k) for k in ("sec", "dyn", "cue", "needs_review")})
+            if c1 == n_beats:
+                part.update({k: item.get(k) for k in ("double_bar", "end_bar")})
+            else:
+                part["mid_split"] = True
+            rows.append([part])
+    return rows
+
+
+def render_score_systems_payload(score: ScoreDocument, layout: str = "bars") -> dict:
+    """Return vector SVG systems and exact bar geometry coordinates for interactive Web UI.
+
+    ``layout``: "bars" (up to 4 bars per row, as in the PDF), "bar" (one bar per row), "half" (2 beats per row).
+    """
     items = _build_display_items(score)
-    systems, _ = _pack_systems_and_pages(items)
+    chunk, W = SCORE_LAYOUTS[layout]
+    if chunk is None:
+        systems, _ = _pack_systems_and_pages(items)
+    else:
+        systems = _split_into_beat_rows(items, score.meta.beats_per_bar, chunk)
     bar_lookup = {b.bar: b for b in score.bars}
 
-    W = 940.0
     right_pad = 12.0
     systems_payload: list[dict] = []
 
@@ -581,13 +628,19 @@ def render_score_systems_payload(score: ScoreDocument) -> dict:
             b_end_num = item.get("bar_end", b_start_num)
             b_start = bar_lookup[b_start_num]
             b_end = bar_lookup[b_end_num]
+            c0 = item.get("beat_offset", 0)
+            beats_here = item.get("n_beats")
+            bt_all = list(b_start.beat_times)
+            seg_start = bt_all[c0] if c0 and c0 < len(bt_all) else b_start.start_sec
+            c1 = c0 + beats_here if beats_here else len(bt_all)
+            seg_end = bt_all[c1] if beats_here and c1 < len(bt_all) else b_end.end_sec
             box = {
                 "bar": b_start_num,
                 "bar_end": b_end_num,
                 "x": round(bx, 2),
                 "w": round(bar_w, 2),
-                "start_sec": b_start.start_sec,
-                "end_sec": b_end.end_sec,
+                "start_sec": seg_start,
+                "end_sec": seg_end,
                 "is_tacet": bool(item.get("rest_bars")),
                 "needs_review": bool(item.get("needs_review")),
                 "review_reason": b_start.review_reason,
@@ -595,10 +648,11 @@ def render_score_systems_payload(score: ScoreDocument) -> dict:
                 "section_code": b_start.section_code,
             }
             if not item.get("rest_bars") and b_start.beat_times:
-                # Notehead x of every beat (plus the bar-end anchor) so the playhead can follow the engraving.
-                bpb = max(1, len(b_start.beat_times))
+                # Notehead x of every beat (plus the end anchor) so the playhead can follow the engraving.
+                seg_beats = bt_all[c0:c1]
+                bpb = max(1, len(seg_beats))
                 beat_w = (bar_w - 2 * BAR_INNER_PAD) / bpb
-                box["beat_times"] = [round(t, 4) for t in b_start.beat_times] + [round(b_start.end_sec, 4)]
+                box["beat_times"] = [round(t, 4) for t in seg_beats] + [round(seg_end, 4)]
                 box["beat_x"] = [
                     round(bx + BAR_INNER_PAD + (k + SLOT_X_OFFSET / 4.0) * beat_w, 2) for k in range(bpb + 1)
                 ]
@@ -607,13 +661,14 @@ def render_score_systems_payload(score: ScoreDocument) -> dict:
         systems_payload.append(
             {
                 "index": sys_idx,
-                "viewbox_w": 940,
+                "viewbox_w": W,
                 "viewbox_h": 138,
                 "svg": render_system(
                     sys_items,
                     time_sig=score.meta.time_signature,
                     beats_per_bar=score.meta.beats_per_bar,
                     is_first_system=is_first,
+                    width=W,
                 ),
                 "bars": bars_meta,
             }

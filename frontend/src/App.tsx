@@ -28,6 +28,7 @@ import {
   fetchDrumKits,
   fetchLibrary,
   fetchRenderSystems,
+  type ScoreLayout,
   fetchScore,
   fetchSongs,
   fetchWaveform,
@@ -196,6 +197,12 @@ export function App() {
 
   const [score, setScore] = useState<ScoreDocument | null>(null);
   const [systemsPayload, setSystemsPayload] = useState<RenderSystemsPayload | null>(null);
+  const [scoreLayout, setScoreLayout] = useState<ScoreLayout>(() => {
+    const v = localStorage.getItem("scoreLayout");
+    return v === "bar" || v === "half" ? v : "bars";
+  });
+  const scoreLayoutRef = useRef(scoreLayout);
+  scoreLayoutRef.current = scoreLayout;
   const [waveform, setWaveform] = useState<WaveformData | null>(null);
   const [loadingSong, setLoadingSong] = useState(false);
 
@@ -220,6 +227,22 @@ export function App() {
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
 
+  const changeScoreLayout = useCallback(
+    async (layout: ScoreLayout) => {
+      setScoreLayout(layout);
+      localStorage.setItem("scoreLayout", layout);
+      const songId = selectedIdRef.current;
+      if (!songId) return;
+      try {
+        const sys = await fetchRenderSystems(songId, layout);
+        if (selectedIdRef.current === songId) setSystemsPayload(sys);
+      } catch {
+        // keep the current layout on screen
+      }
+    },
+    []
+  );
+
   const notify = useCallback((msg: string, kind: Toast["kind"] = "ok") => setToast({ msg, kind }), []);
 
   const loadSongDetails = useCallback(
@@ -233,7 +256,7 @@ export function App() {
       setReviewPos(0);
       playbackClock.set(0);
       try {
-        const [sc, sys, wf] = await Promise.all([fetchScore(songId), fetchRenderSystems(songId), fetchWaveform(songId)]);
+        const [sc, sys, wf] = await Promise.all([fetchScore(songId), fetchRenderSystems(songId, scoreLayoutRef.current), fetchWaveform(songId)]);
         setScore(sc);
         setSystemsPayload(sys);
         setWaveform(wf);
@@ -517,7 +540,7 @@ export function App() {
     try {
       const nextBars = score.bars.map((b) => (drafts[b.bar] ? { ...drafts[b.bar], needs_review: false, review_reason: "" } : b));
       const saved = await saveScore(selectedId, { ...score, bars: nextBars }, true);
-      const nextSys = await fetchRenderSystems(selectedId);
+      const nextSys = await fetchRenderSystems(selectedId, scoreLayoutRef.current);
       setScore(saved);
       setSystemsPayload(nextSys);
       setSynthRev((r) => r + 1);
@@ -819,6 +842,8 @@ export function App() {
               <DrumScoreView
                 score={score}
                 systemsPayload={systemsPayload}
+                layout={scoreLayout}
+                onLayoutChange={(l) => void changeScoreLayout(l)}
                 loopRange={loopRange}
                 focusedBar={focusedBar}
                 dirtyBars={dirtyBars}

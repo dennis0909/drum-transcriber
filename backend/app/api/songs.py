@@ -218,10 +218,10 @@ async def switch_song_drum_kit(song_id: str, payload: DrumKitUpdateRequest) -> S
 
 
 @router.get("/{song_id}/render-systems")
-async def get_render_systems(song_id: str) -> dict:
+async def get_render_systems(song_id: str, layout: Literal["bars", "bar", "half"] = Query("bars")) -> dict:
     project_dir = _safe_project_dir(song_id)
     score = _load_score(project_dir)
-    return render_score_systems_payload(score)
+    return render_score_systems_payload(score, layout)
 
 
 def _compute_waveform(source_audio: Path, cache_path: Path, buckets: int = 800) -> dict:

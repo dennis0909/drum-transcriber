@@ -1,11 +1,14 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Edit3, Eye, Gauge, Play, Repeat, ZoomIn, ZoomOut } from "lucide-react";
 import { findBarIndexAt, playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
+import type { ScoreLayout } from "../api/client";
 import type { BarData, LoopRange, RenderBarBox, RenderSystemItem, RenderSystemsPayload, ScoreDocument } from "../types/score";
 
 interface DrumScoreViewProps {
   score: ScoreDocument;
   systemsPayload: RenderSystemsPayload | null;
+  layout: ScoreLayout;
+  onLayoutChange: (layout: ScoreLayout) => void;
   loopRange: LoopRange | null;
   focusedBar: number | null;
   dirtyBars: Set<number>;
@@ -112,7 +115,7 @@ const SystemOverlay = memo(function SystemOverlay({
 
         return (
           <div
-            key={`${system.index}-${box.bar}`}
+            key={`${system.index}-${box.bar}-${box.start_sec}`}
             style={{ left: `${leftPct}%`, width: `${widthPct}%`, top: "14%", bottom: "8%" }}
             onClick={(e) => {
               onSelectBar(box.bar, e.shiftKey);
@@ -185,6 +188,8 @@ const SystemOverlay = memo(function SystemOverlay({
 export function DrumScoreView({
   score,
   systemsPayload,
+  layout,
+  onLayoutChange,
   loopRange,
   focusedBar,
   dirtyBars,
@@ -207,7 +212,7 @@ export function DrumScoreView({
     const m = new Map<number, number>();
     for (const sys of systemsPayload?.systems ?? []) {
       for (const box of sys.bars) {
-        for (let n = box.bar; n <= box.bar_end; n++) m.set(n, sys.index);
+        for (let n = box.bar; n <= box.bar_end; n++) if (!m.has(n)) m.set(n, sys.index);
       }
     }
     return m;
@@ -217,7 +222,12 @@ export function DrumScoreView({
     const idx = findBarIndexAt(bars, sec);
     return idx >= 0 ? bars[idx].bar : null;
   });
-  const activeSystemIndex = activeBar !== null ? systemByBar.get(activeBar) ?? -1 : -1;
+  // By time, not bar: in the 2-beat layout one bar spans two rows.
+  const systemStarts = useMemo(
+    () => (systemsPayload?.systems ?? []).map((sys) => ({ index: sys.index, start: sys.bars[0]?.start_sec ?? 0, end: sys.bars[sys.bars.length - 1]?.end_sec ?? 0 })),
+    [systemsPayload]
+  );
+  const activeSystemIndex = usePlaybackSelector((sec) => systemStarts.find((s) => sec >= s.start && sec < s.end)?.index ?? -1);
 
   useEffect(() => {
     if (!autoScroll || activeSystemIndex < 0) return;
@@ -267,7 +277,28 @@ export function DrumScoreView({
             <Gauge className="w-3.5 h-3.5" />
             信心度
           </button>
-          {isMobile && (
+          <div className="inline-flex rounded-lg border border-slate-700 overflow-hidden text-xs" title="鼓譜每一行的長度">
+            {(
+              [
+                ["bars", "4 小節"],
+                ["bar", `${score.meta.beats_per_bar || 4} 拍`],
+                ["half", "2 拍"],
+              ] as [ScoreLayout, string][]
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => onLayoutChange(key)}
+                aria-pressed={layout === key}
+                className={`px-2.5 py-1 font-semibold transition cursor-pointer ${
+                  layout === key ? "bg-sky-500 text-slate-950" : "bg-slate-800 text-slate-300 hover:text-white"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {isMobile && layout === "bars" && (
             <button
               type="button"
               onClick={() => setScoreZoomed((z) => !z)}
@@ -342,14 +373,15 @@ export function DrumScoreView({
       )}
 
       <div className="w-full max-w-full bg-white text-slate-900 rounded-2xl p-3 sm:p-6 shadow-2xl border border-slate-200 overflow-x-auto">
-        <div className={`space-y-3 ${isMobile && scoreZoomed ? "min-w-[680px]" : "w-full"}`}>
+        <div className={`space-y-3 ${isMobile && scoreZoomed && layout === "bars" ? "min-w-[680px]" : "w-full"}`}>
           {systemsPayload.systems.map((sys) => (
             <div
               key={sys.index}
               ref={(el) => {
                 systemRefs.current[sys.index] = el;
               }}
-              className="relative w-full scroll-my-24"
+              className="relative w-full scroll-my-24 mx-auto"
+              style={layout === "bars" ? undefined : { maxWidth: `${Math.round(sys.viewbox_w * 1.8)}px` }}
             >
               <div dangerouslySetInnerHTML={{ __html: sys.svg }} />
               <SystemOverlay
