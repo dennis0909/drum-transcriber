@@ -40,6 +40,10 @@ def pipeline_revision() -> str:
     return digest.hexdigest()[:12]
 
 
+# Stamped into new scores: a long-running service keeps executing the code it imported after the files change.
+LOADED_PIPELINE_REV = pipeline_revision()
+
+
 def _slugify_project_id(raw: str) -> str:
     slug = re.sub(r"[^\w\-]+", "-", raw.strip().lower()).strip("-")
     return slug or f"song-{int(time.time())}"
@@ -122,7 +126,7 @@ def run_full_pipeline(
     beat_points = build_beat_points(bar_frames)
     sync_section_times(sections, bar_frames)
 
-    meta.models_used["pipeline_rev"] = pipeline_revision()
+    meta.models_used["pipeline_rev"] = LOADED_PIPELINE_REV
     if drums_only:
         meta.models_used["drum_audio"] = "純鼓錄音（無伴奏），以乾淨鼓軌模式採譜"
     if attached:
