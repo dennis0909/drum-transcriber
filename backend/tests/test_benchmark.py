@@ -638,6 +638,35 @@ def test_ringing_crash_needs_its_own_strike_on_clean_drums() -> None:
     assert [h.time_sec for h in out if h.stem == "hh"] == [1.5]
 
 
+def test_hat_like_crash_needs_crash_stem_energy() -> None:
+    from app.pipeline.stage3_transcribe import RawHit, _demote_hat_like_crashes, _Evidence
+
+    fps, sr = 100, 44100
+    rng = np.random.default_rng(5)
+    act = np.zeros((1300, 5), dtype=np.float32)
+    crash = np.zeros(sr * 13, dtype=np.float32)
+
+    def strike(t: float) -> None:
+        i = int(t * sr)
+        crash[i : i + int(0.4 * sr)] += (0.3 * rng.normal(0, 1, int(0.4 * sr)) * np.exp(-np.arange(int(0.4 * sr)) / (0.2 * sr))).astype(np.float32)
+
+    confirmed = [1.0 + k for k in range(8)]
+    for t in confirmed:
+        act[int(t * fps), 4] = 0.8
+        strike(t)
+    for t in (9.5, 10.5):  # ADTOF hears a hi-hat at both; only 10.5 has a crash in the crash stem
+        act[int(t * fps), 3], act[int(t * fps), 4] = 0.6, 0.1
+    strike(10.5)
+    audio = {"crash": crash, "hh": np.zeros_like(crash)}
+    hits = [RawHit("crash", "CR", t, 0.3, 0.1, 110, 0.9) for t in [*confirmed, 9.5, 10.5]]
+    out = _demote_hat_like_crashes(hits, _Evidence(act, fps), audio, sr, hh_med=0.1, hh_p90=0.3)
+    assert [h.time_sec for h in out if h.voice == "CR"] == [*confirmed, 10.5]
+    assert [h.time_sec for h in out if h.stem == "hh"] == [9.5]
+    # Too few confirmed crashes for a baseline (a masked mix): nothing changes.
+    few = hits[:5] + hits[8:]
+    assert _demote_hat_like_crashes(few, _Evidence(act, fps), audio, sr, hh_med=0.1, hh_p90=0.3) == few
+
+
 def test_grace_strokes_merge_only_when_faster_than_a_32nd() -> None:
     from app.pipeline.adtof_adapter import DEFAULT_THRESHOLDS
     from app.pipeline.stage3_transcribe import RawHit, _Evidence, _merge_grace_strokes

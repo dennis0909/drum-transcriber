@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -14,7 +15,8 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.models.score import HitEvent, ScoreDocument
-from app.pipeline.drum_track import estimate_alignment, source_is_drums_only
+from app.pipeline.drum_track import detach_drum_track, estimate_alignment, source_is_drums_only
+from app.pipeline.orchestrator import _stored_bpm_hint
 
 client = TestClient(app)
 
@@ -254,6 +256,31 @@ def test_drums_only_source_detected(tmp_path: Path) -> None:
     assert not source_is_drums_only(tmp_path)
     (tmp_path / "no_drums.wav").unlink()
     assert not source_is_drums_only(tmp_path)
+
+
+def test_detach_restores_stems_newer_than_playback_caches(tmp_path: Path) -> None:
+    song = tmp_path / "song"
+    for d in ("stems", "stems_separated", "exports"):
+        (song / d).mkdir(parents=True)
+    (song / "stems" / "drums.wav").write_bytes(b"drum track")
+    (song / "stems_separated" / "drums.wav").write_bytes(b"ai stems")
+    os.utime(song / "stems_separated" / "drums.wav", (1_000_000_000, 1_000_000_000))
+    (song / "exports" / "stream_drums.mp3").write_bytes(b"cached drum track stream")
+    (song / "drum_track.json").write_text("{}", encoding="utf-8")
+
+    detach_drum_track(song)
+    restored = song / "stems" / "drums.wav"
+    assert restored.read_bytes() == b"ai stems"
+    assert restored.stat().st_mtime >= (song / "exports" / "stream_drums.mp3").stat().st_mtime
+    assert not (song / "drum_track.json").exists()
+
+
+def test_bpm_hint_is_kept_for_reruns(tmp_path: Path) -> None:
+    assert _stored_bpm_hint(tmp_path) is None
+    doc = json.loads((REAL_PROJECT / "score.json").read_text(encoding="utf-8"))
+    doc["meta"]["models_used"]["bpm_hint"] = "2x"
+    (tmp_path / "score.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    assert _stored_bpm_hint(tmp_path) == "2x"
 
 
 def test_drum_track_endpoints_validate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

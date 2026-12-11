@@ -62,6 +62,13 @@ CRASH_RELATIVE_MIN_CY_CLEAN = 0.40
 # the drum track peaked at CY >= 0.4455, so a re-strike inside the ring must reach that.
 CLEAN_CRASH_RING_SEC = 1.4
 CLEAN_CRASH_RESTRIKE_MIN_CY = 0.44
+# A crash where ADTOF clearly hears a hi-hat while the crash stem stays far below this song's ADTOF-confirmed crashes
+# is a hi-hat promoted by its sustain (open hats on 2 and 4). Masked mixes with too few confirmed crashes for a
+# baseline keep their crashes: there ADTOF hears real crashes as hi-hats too.
+HAT_LIKE_CRASH_MIN_HH = 0.5
+HAT_LIKE_CRASH_MAX_CY = 0.2
+CRASH_BASELINE_MIN_COUNT = 8
+CRASH_LEVEL_MARGIN_DB = 6.0
 HF_CLOSE_MIN_HH = 0.25
 
 UPPER_CYMBAL_VOICES: frozenset[str] = frozenset({"CR2", "CR", "RC", "HH", "HO", "RD", "RB"})
@@ -2063,6 +2070,7 @@ def _fuse_cymbal_hits(
             ):
                 out.append(RawHit("ride", _classify_ride(audio["ride"], sr, t), t, pk, rw, _scale_velocity(pk, ride_p90, 68, 118), confidence=0.84))
 
+    out = _demote_hat_like_crashes(out, ev, audio, sr, hh_med, hh_p90)
     if clean_drums:
         out = _demote_ringing_crashes(out, ev, audio, sr, hh_med, hh_p90)
     return out
@@ -2153,12 +2161,63 @@ def _demote_ringing_crashes(
             continue
         if ev.at(t, "HH") < RESCUE_MIN_ACT["CYM"] or _has_concurrent_hit(t, hat_times, 0.035):
             continue
-        times = sorted(hat_times + [t])
-        i = times.index(t)
-        sustain, _ = _compute_cymbal_sustain_and_body(y_hc, sr, t, times[i + 1] if i + 1 < len(times) else t + 0.45)
-        voice = _classify_hihat(audio["hh"], sr, times, i, hh_med, sustain=sustain)
-        vel = _scale_velocity(h.peak, hh_p90, 48 if voice == "HF" else 65, 114)
-        out.append(RawHit("hh", voice, t, h.peak, h.rms_win, vel, confidence=h.confidence))
+        out.append(_crash_as_hat(h, hat_times, audio["hh"], y_hc, sr, hh_med, hh_p90))
+    return out
+
+
+def _crash_as_hat(
+    h: RawHit, hat_times: list[float], y_hh: np.ndarray, y_hc: np.ndarray, sr: int, hh_med: float, hh_p90: float
+) -> RawHit:
+    t = h.time_sec
+    times = sorted(hat_times + [t])
+    i = times.index(t)
+    sustain, _ = _compute_cymbal_sustain_and_body(y_hc, sr, t, times[i + 1] if i + 1 < len(times) else t + 0.45)
+    voice = _classify_hihat(y_hh, sr, times, i, hh_med, sustain=sustain)
+    vel = _scale_velocity(h.peak, hh_p90, 48 if voice == "HF" else 65, 114)
+    return RawHit("hh", voice, t, h.peak, h.rms_win, vel, confidence=h.confidence)
+
+
+def _demote_hat_like_crashes(
+    hits: list[RawHit],
+    ev: _Evidence,
+    audio: dict[str, np.ndarray],
+    sr: int,
+    hh_med: float,
+    hh_p90: float,
+) -> list[RawHit]:
+    """Relabel as hi-hat a crash that ADTOF hears as a hi-hat and whose crash stem is near silent for this song."""
+    crashes = [h for h in hits if h.voice == "CR"]
+    if not ev.available or not crashes:
+        return hits
+    y_cr = _bandpass(audio["crash"], sr, 3000.0, 15000.0)
+
+    def level_db(t: float) -> float:
+        seg = y_cr[max(0, int(t * sr)) : int((t + 0.3) * sr)]
+        return float(20.0 * np.log10(np.sqrt(np.mean(seg**2)) + 1e-9)) if len(seg) else -180.0
+
+    confirmed = [level_db(h.time_sec) for h in crashes if ev.at(h.time_sec, "CY") >= 0.5]
+    if len(confirmed) < CRASH_BASELINE_MIN_COUNT:
+        return hits
+    floor_db = float(np.percentile(confirmed, 10)) - CRASH_LEVEL_MARGIN_DB
+    y_hc = audio["hh"] + audio["crash"]
+    hat_times = sorted(h.time_sec for h in hits if h.voice in ("HH", "HO", "HF"))
+    demoted: list[float] = []
+    out: list[RawHit] = []
+    for h in sorted(hits, key=lambda x: x.time_sec):
+        t = h.time_sec
+        if h.voice == "CR2" and _has_concurrent_hit(t, demoted, 0.002):
+            continue
+        if (
+            h.voice == "CR"
+            and ev.at(t, "HH") >= HAT_LIKE_CRASH_MIN_HH
+            and ev.at(t, "CY") < HAT_LIKE_CRASH_MAX_CY
+            and level_db(t) < floor_db
+        ):
+            demoted.append(t)
+            if not _has_concurrent_hit(t, hat_times, 0.035):
+                out.append(_crash_as_hat(h, hat_times, audio["hh"], y_hc, sr, hh_med, hh_p90))
+            continue
+        out.append(h)
     return out
 
 

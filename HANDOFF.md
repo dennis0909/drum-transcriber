@@ -105,7 +105,7 @@ drum-transcriber/
 
 ### Stage 2 (`stage2_structure.py`)
 - `_track_beats()`：`beat_this` 的 `Audio2Frames` 取 50 fps beat/downbeat logits → `Postprocessor(minimal)` 取峰 → **`_refine_peak_times()` 拋物線次幀內插**（原本拍點被量化在 20ms 幀格上，相鄰拍長交替跳 20ms）；downbeat 吸附到最近的精修 beat。
-- **拍速倍率消歧 (`_disambiguate_tempo`)**：參考小鼓反拍週期與 `bpm_hint` (`auto` / `1x` / `2x`)，在 > 148 BPM 且反拍週期 > 0.95s 時自動折半。
+- **拍速倍率消歧 (`_disambiguate_tempo`)**：參考小鼓反拍週期與 `bpm_hint` (`auto` / `1x` / `2x`)，在 > 148 BPM 且反拍週期 > 0.95s 時自動折半。非 auto 的提示存在 `meta.models_used.bpm_hint`，之後不帶提示的重跑（掛/改回鼓軌、`regen_benchmarks`）會沿用（`orchestrator._stored_bpm_hint`），小節結構才不會變。
 - **Viterbi 相位鎖定與多速保護**：`_has_sustained_tempo_change()` 判斷持續變速曲（多速曲保留原始區域拍速）；單一主速曲進入 `_clean_beat_grid()` 與 `_align_downbeats_viterbi()`。
 - **有無鼓 / Half-Time / 段落切分**：`_compute_bar_activity_and_feel()`、`_segment_song_structure()`（SSM Checkerboard Novelty）。
 - **力度平滑 (`_smooth_bar_dynamics`)**：段落內 5 小節中位數濾波，記譜只在變化處標力度（原本逐小節 RMS 造成 p→mf→f 每小節跳動）。
@@ -116,7 +116,7 @@ drum-transcriber/
 - **證據仲裁 (`_Evidence`)**：查詢任一時間點 ±30ms 的各家族 ADTOF 機率；無 ADTOF 時一律回 1.0（DSP 後備行為不變）。核心原則：**ADTOF 決定家族、分軌負責子聲部與時間**。
   1. **桶鼓改道**：snare 軌的鼓點若 ADTOF 判 TT（TT ≥ 0.40、TT ≥ 1.5×SD、SD < 0.45）→ 改走桶鼓；SD < 0.20 直接改，0.20–0.45 模糊區另需 snare 軌響線/鼓身比低於該曲真小鼓 4dB（敲桶鼓也會讓響線共振，不能只看響線）。高信心 ADTOF 桶鼓若 toms 軌為空而 snare 軌有能量，也以 snare 軌補回。音高用 toms+snare 合軌估（見已知限制）。
   2. **救援門檻**：只靠分軌偵測、ADTOF 沒出峰的鼓點，需該家族次門檻機率：BD ≥ 0.06、桶鼓 TT ≥ 0.10、鈸 HH/CY ≥ 0.06；鬼音 SG 需 SD ≥ 0.08（否則是串音）。響亮的 SD 不設門檻（例：fe01a4 B128–139 換了音色的反拍，ADTOF 聽成大鼓但確為反拍）。乾淨鼓軌（`_Evidence(unmasked=True)`，`rescue_min()`）改用 ADTOF 自己的出峰門檻（BD/SD/SG 0.22、TT 0.28，響亮的 SD 也要）：原始鼓軌上低於此的分軌鼓點都是串音或共鳴（大鼓下的小鼓響線、大鼓後的桶鼓共鳴），一顆都不在參考答案裡。
-  3. **Crash 升格（crash 軌不乾淨時）**：延音/洗鈸規則升 CR 需 CY ≥ 0.12；另有相對證據路徑 CY ≥ 0.15 且 CY ≥ 0.25×HH 也升 CR。以獨立鼓軌驗證：舊規則 52 顆 HH 全被升成 Crash（精確率 13%），新門檻精確率 67%、召回 75%。
+  3. **Crash 升格（crash 軌不乾淨時）**：延音/洗鈸規則升 CR 需 CY ≥ 0.12；另有相對證據路徑 CY ≥ 0.15 且 CY ≥ 0.25×HH 也升 CR。以獨立鼓軌驗證：舊規則 52 顆 HH 全被升成 Crash（精確率 13%），新門檻精確率 67%、召回 75%。升格後還有一道 `_demote_hat_like_crashes`：ADTOF 很確定是 HH（≥ 0.5）、CY < 0.2，且 Crash 軌 300ms 能量比本曲 ADTOF 確認 Crash（CY ≥ 0.5）的第 10 百分位低 6dB 以上 → 改回 HH/HO（例：Scorpions 反拍開鈸被寫成 Crash）。本曲確認 Crash 少於 8 顆就不套用：混音遮蔽時 ADTOF 也會把真 Crash 聽成 HH（《向陽 x 森》混音只有 5 顆）。
   4. **補點規則需打擊證據**：`_recover_wash_cymbal_beats` 只在 ADTOF HH/CY ≥ 0.06 或鈸頻帶起音 ≥ 2.5dB 時補鈸（餘音不是新的一擊）。
   5. **Disco 開合鈸**：反拍 HO 之後的正拍若 ADTOF HH ≥ 0.25，記為 `HF`（腳踩合鈸），不再整個刪掉。
   6. **大鼓起音**：`_align_kick_onset()` 對齊 kick 軌 1.5–8 kHz 擊槌聲（35–180Hz 鼓身慢 15–20ms，過去 BD 比同時擊打的鈸/小鼓晚 12–22ms）。
@@ -143,7 +143,7 @@ drum-transcriber/
 ## 4. REST API 與資料結構速查
 
 - **15 種標準鼓聲代碼**：上鈸 `CR2` `CR` `RC` `HO` `HH` `RD` `RB`；鼓/桶 `T1` `T2` `SD` `SR`(重音) `SG`(鬼音) `FT`；下肢 `BD` `HF`。
-- **meta.models_used**：`drum_transcriber`、`pipeline_rev`（Stage 2/3 + ADTOF adapter 原始碼雜湊，用來偵測過期的轉譜）。
+- **meta.models_used**：`drum_transcriber`、`pipeline_rev`（Stage 2/3 + ADTOF adapter 原始碼雜湊，用來偵測過期的轉譜）。新譜蓋的是 `LOADED_PIPELINE_REV`（服務啟動時載入的程式），不是磁碟上的最新原始碼；改了 Stage 2/3 沒重啟服務，新上傳的譜會被測試標成過期。
 - **關鍵 API 端點**：
   - `GET /api/health` → `{"status": "ok", "mps": true}`
   - `POST /api/jobs/upload` / `POST /api/jobs/url` → 建立分析任務，`GET /api/jobs/{job_id}/events` (SSE)
@@ -205,4 +205,4 @@ drum-transcriber/
 - **編輯**：桌機為底部停靠面板（鼓譜仍可見）；每拍可轉 16 分 / 三連音 / 六連音 / 32 分；複製/貼上/復原；修改先暫存（鼓譜紫框），一次「儲存 n 個小節」只重跑一次 Stage 4–5。
 - **快捷鍵**：Space 播放/暫停、A/B 循環起點/終點、←/→ 上/下一小節、J/K 下/上一個待覆核、L 循環小節、E 編輯、Shift+點擊延伸循環、Esc 關閉、⌘Z 復原（編輯器內）。
 - **節拍器**：在 AudioContext 時鐘上預先排程（lookahead 120ms）。播放列「節拍器」右側箭頭開設定面板（手機在混音抽屜）：Click 開關（播放中即時生效）、4/8/16 分音符可複選（8/16 分由相鄰 AI 拍點等分，跟著速度變化）、第 1 拍重音、音量。點擊時間表 `buildClickTrack()`，切換時從最後一個已排程的 click 之後接續，不會重複響。
-- **原始鼓軌**：標頭「上傳原始鼓軌」→ 確認會覆蓋目前鼓譜 → 任務進度（SSE）→ 完成後重新載入；已掛鼓軌時顯示「原始鼓軌採譜｜改回」。
+- **原始鼓軌**：標頭「上傳原始鼓軌」→ 確認會覆蓋目前鼓譜 → 任務進度（SSE）→ 完成後重新載入；已掛鼓軌時顯示「原始鼓軌採譜｜改回」。改回時還原的分軌會更新修改時間（`os.utime`），播放快取（`stream_drums.mp3`、`drums_ab.mp3`、`mix_*.mp3`）才會重新轉檔。

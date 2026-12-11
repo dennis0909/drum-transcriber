@@ -8,6 +8,7 @@ Separation of a full mix can lose drum detail entirely (e.g. the second stroke o
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -163,7 +164,10 @@ def detach_drum_track(project_dir: Path) -> None:
         raise ValueError("這首歌沒有掛上原始鼓軌。")
     stems = project_dir / "stems"
     for wav in saved.glob("*.wav"):
-        shutil.move(str(wav), str(stems / wav.name))
+        restored = stems / wav.name
+        shutil.move(str(wav), str(restored))
+        # A move keeps the old mtime, which would make the drum track's playback caches look current.
+        os.utime(restored)
     shutil.rmtree(saved, ignore_errors=True)
     (stems / ACT_CACHE_NAME).unlink(missing_ok=True)
     for f in project_dir.glob("drum_track.*"):

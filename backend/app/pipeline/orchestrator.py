@@ -44,6 +44,17 @@ def pipeline_revision() -> str:
 LOADED_PIPELINE_REV = pipeline_revision()
 
 
+def _stored_bpm_hint(project_dir: Path) -> Optional[str]:
+    """The tempo choice made at upload, so re-runs (drum track, regen) keep the same bar structure."""
+    score_path = project_dir / "score.json"
+    if not score_path.exists():
+        return None
+    try:
+        return ScoreDocument.model_validate_json(score_path.read_text(encoding="utf-8")).meta.models_used.get("bpm_hint")
+    except ValueError:
+        return None
+
+
 def _slugify_project_id(raw: str) -> str:
     slug = re.sub(r"[^\w\-]+", "-", raw.strip().lower()).strip("-")
     return slug or f"song-{int(time.time())}"
@@ -76,6 +87,8 @@ def run_full_pipeline(
     song_title = title or audio_path.stem
     pid = _slugify_project_id(project_id or song_title)
     project_dir = Path(projects_root) / pid
+    if bpm_hint is None:
+        bpm_hint = _stored_bpm_hint(project_dir)
     stems_dir = project_dir / "stems"
     exports_dir = project_dir / "exports"
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -127,6 +140,8 @@ def run_full_pipeline(
     sync_section_times(sections, bar_frames)
 
     meta.models_used["pipeline_rev"] = LOADED_PIPELINE_REV
+    if bpm_hint in ("1x", "2x"):
+        meta.models_used["bpm_hint"] = bpm_hint
     if drums_only:
         meta.models_used["drum_audio"] = "純鼓錄音（無伴奏），以乾淨鼓軌模式採譜"
     if attached:
