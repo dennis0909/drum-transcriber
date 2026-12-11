@@ -281,6 +281,7 @@ export function DrumScoreView({
             {(
               [
                 ["bars", "4 小節"],
+                ["two", "2 小節"],
                 ["bar", `${score.meta.beats_per_bar || 4} 拍`],
                 ["half", "2 拍"],
               ] as [ScoreLayout, string][]

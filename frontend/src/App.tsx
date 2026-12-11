@@ -218,7 +218,7 @@ export function App() {
   const [systemsPayload, setSystemsPayload] = useState<RenderSystemsPayload | null>(null);
   const [scoreLayout, setScoreLayout] = useState<ScoreLayout>(() => {
     const v = localStorage.getItem("scoreLayout");
-    return v === "bar" || v === "half" ? v : "bars";
+    return v === "two" || v === "bar" || v === "half" ? v : "bars";
   });
   const scoreLayoutRef = useRef(scoreLayout);
   scoreLayoutRef.current = scoreLayout;

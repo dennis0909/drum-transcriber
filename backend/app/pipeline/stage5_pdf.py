@@ -567,7 +567,22 @@ def _pack_systems_and_pages(items: list[dict]) -> tuple[list[list[dict]], list[l
 
 
 # Web score layouts: (beats per row, viewBox width). Narrower viewBoxes scale up, so fewer beats per row read larger.
-SCORE_LAYOUTS: dict[str, tuple[Optional[int], float]] = {"bars": (None, 940.0), "bar": (0, 574.0), "half": (2, 394.0)}
+SCORE_LAYOUTS: dict[str, tuple[Optional[int], float]] = {
+    "bars": (None, 940.0),
+    "two": (None, 760.0),
+    "bar": (0, 574.0),
+    "half": (2, 394.0),
+}
+
+
+def _pack_two_bar_rows(items: list[dict]) -> list[list[dict]]:
+    """Two bars per row; a section always starts a new row."""
+    rows: list[list[dict]] = []
+    for item in items:
+        if not rows or len(rows[-1]) >= 2 or item.get("sec") is not None:
+            rows.append([])
+        rows[-1].append(item)
+    return rows
 
 
 def _split_into_beat_rows(items: list[dict], beats_per_bar: int, chunk: int) -> list[list[dict]]:
@@ -601,11 +616,13 @@ def _split_into_beat_rows(items: list[dict], beats_per_bar: int, chunk: int) -> 
 def render_score_systems_payload(score: ScoreDocument, layout: str = "bars") -> dict:
     """Return vector SVG systems and exact bar geometry coordinates for interactive Web UI.
 
-    ``layout``: "bars" (up to 4 bars per row, as in the PDF), "bar" (one bar per row), "half" (2 beats per row).
+    ``layout``: "bars" (up to 4 bars per row, as in the PDF), "two" (2 bars), "bar" (one bar), "half" (2 beats).
     """
     items = _build_display_items(score)
     chunk, W = SCORE_LAYOUTS[layout]
-    if chunk is None:
+    if layout == "two":
+        systems = _pack_two_bar_rows(items)
+    elif chunk is None:
         systems, _ = _pack_systems_and_pages(items)
     else:
         systems = _split_into_beat_rows(items, score.meta.beats_per_bar, chunk)
