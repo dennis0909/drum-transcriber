@@ -146,6 +146,11 @@ export function uploadDrumTrack(songId: string, file: File): Promise<JobState> {
   return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/drum-track`, { method: "POST", body: form });
 }
 
+/** Separate guitar/bass/vocals/piano (once) and zip every stem as WAV; download when the job is done. */
+export function buildStemsPack(songId: string): Promise<JobState> {
+  return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/stems-pack`, { method: "POST" });
+}
+
 export function removeDrumTrack(songId: string): Promise<JobState> {
   return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/drum-track`, { method: "DELETE" });
 }
@@ -190,7 +195,7 @@ export function customMixUrl(songId: string, entries: MixEntry[], rev = 0): stri
 
 export function exportUrl(
   songId: string,
-  kind: "pdf" | "midi" | "compare_mp3" | "backing_plus_mp3" | "html",
+  kind: "pdf" | "midi" | "compare_mp3" | "backing_plus_mp3" | "html" | "stems_pack",
   download = false
 ): string {
   return `/api/songs/${encodeURIComponent(songId)}/exports/${kind}${download ? "?download=1" : ""}`;

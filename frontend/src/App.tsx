@@ -9,7 +9,9 @@ import {
   ExternalLink,
   FileDown,
   Headphones,
+  Layers,
   ListMusic,
+  Loader2,
   Menu,
   Monitor,
   Music,
@@ -38,6 +40,7 @@ import {
   switchSongDrumKit,
   updatePlaylist,
   uploadDrumTrack,
+  buildStemsPack,
   watchJob,
 } from "./api/client";
 import { BarEditorDrawer } from "./components/BarEditorDrawer";
@@ -72,8 +75,19 @@ function errMsg(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
-function ExportMenu({ songId, compact }: { songId: string; compact: boolean }) {
+function ExportMenu({
+  songId,
+  compact,
+  stemsJob,
+  onStemsPack,
+}: {
+  songId: string;
+  compact: boolean;
+  stemsJob: JobState | null;
+  onStemsPack: () => void;
+}) {
   const [open, setOpen] = useState(false);
+  const packing = stemsJob !== null && (stemsJob.status === "queued" || stemsJob.status === "running");
   const item =
     "flex items-center gap-2 px-3 py-2 text-xs text-slate-200 hover:bg-slate-800 rounded-lg whitespace-nowrap";
   return (
@@ -90,6 +104,7 @@ function ExportMenu({ songId, compact }: { songId: string; compact: boolean }) {
         onClick={() => setOpen((v) => !v)}
         className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
       >
+        {packing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
         匯出
         <ChevronDown className="w-3.5 h-3.5" />
       </button>
@@ -109,6 +124,10 @@ function ExportMenu({ songId, compact }: { songId: string; compact: boolean }) {
               <Headphones className="w-3.5 h-3.5 text-emerald-300" />
               對照 MP3（左原曲 / 右採譜）
             </a>
+            <button type="button" onClick={onStemsPack} disabled={packing} className={`${item} w-full text-left cursor-pointer disabled:opacity-60 disabled:cursor-wait`}>
+              <Layers className="w-3.5 h-3.5 text-violet-300" />
+              {packing ? `WAV 分軌包 ${Math.round((stemsJob?.progress ?? 0) * 100)}%` : "WAV 分軌包（鼓 / 吉他 / 貝斯 / 人聲…）"}
+            </button>
           </div>
         </>
       )}
@@ -224,6 +243,7 @@ export function App() {
   const [switchingKit, setSwitchingKit] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const [drumJob, setDrumJob] = useState<JobState | null>(null);
+  const [stemsJob, setStemsJob] = useState<JobState | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
 
@@ -569,6 +589,28 @@ export function App() {
     });
   }
 
+  async function handleStemsPack() {
+    const songId = selectedId;
+    if (!songId) return;
+    try {
+      const job = await buildStemsPack(songId);
+      setStemsJob(job);
+      watchJob(job.job_id, (next) => {
+        setStemsJob(next);
+        if (next.status === "done") {
+          setStemsJob(null);
+          notify("WAV 分軌包已完成，開始下載");
+          window.location.href = exportUrl(songId, "stems_pack", true);
+        } else if (next.status === "error") {
+          setStemsJob(null);
+          notify(next.error || next.message, "err");
+        }
+      });
+    } catch (err) {
+      notify(errMsg(err, "WAV 分軌包失敗"), "err");
+    }
+  }
+
   async function handleUploadDrumTrack(file: File) {
     if (!selectedId) return;
     if (!window.confirm(`用「${file.name}」重新採譜會覆蓋這首歌目前的鼓譜（包含手動修改與未儲存的小節）。確定繼續？`)) return;
@@ -820,7 +862,12 @@ export function App() {
                     onUpload={(file) => void handleUploadDrumTrack(file)}
                     onRemove={() => void handleRemoveDrumTrack()}
                   />
-                  <ExportMenu songId={selectedId} compact={isMobileUI} />
+                  <ExportMenu
+                    songId={selectedId}
+                    compact={isMobileUI}
+                    stemsJob={stemsJob && stemsJob.project_id === selectedId ? stemsJob : null}
+                    onStemsPack={() => void handleStemsPack()}
+                  />
                 </div>
               </header>
 

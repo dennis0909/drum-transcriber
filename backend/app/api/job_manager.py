@@ -17,6 +17,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel
 
 from app.pipeline.drum_track import attach_drum_track, detach_drum_track
+from app.pipeline.stems_pack import build_stems_pack
 from app.pipeline.orchestrator import (
     DATA_PROJECTS_DIR,
     MODEL_CACHE_DIR,
@@ -40,7 +41,7 @@ class JobState(BaseModel):
     job_id: str
     project_id: str
     title: str
-    source_type: Literal["upload", "url", "drum_track"]
+    source_type: Literal["upload", "url", "drum_track", "stems_pack"]
     status: Literal["queued", "running", "done", "error"]
     stage: int
     total_stages: int
@@ -204,6 +205,42 @@ class JobManager:
             self._jobs[job_id] = job
         self._executor.submit(self._run_drum_track_worker, job_id, project_id, drum_track)
         return job
+
+    def submit_stems_pack_job(self, project_id: str, title: str) -> JobState:
+        """Separate guitar/bass/vocals/piano (once) and zip all stems for download."""
+        now = time.time()
+        job_id = uuid.uuid4().hex[:12]
+        job = JobState(
+            job_id=job_id,
+            project_id=project_id,
+            title=title,
+            source_type="stems_pack",
+            status="queued",
+            stage=1,
+            total_stages=1,
+            progress=0.0,
+            message="已加入排程：WAV 分軌包...",
+            created_at=now,
+            updated_at=now,
+        )
+        with self._lock:
+            self._jobs[job_id] = job
+        self._executor.submit(self._run_stems_pack_worker, job_id, project_id, title)
+        return job
+
+    def _run_stems_pack_worker(self, job_id: str, project_id: str, title: str) -> None:
+        self._update(job_id, status="running", stage=1, progress=0.02, message="開始準備 WAV 分軌包...")
+        try:
+            build_stems_pack(
+                get_projects_root() / project_id,
+                MODEL_CACHE_DIR,
+                title,
+                progress_cb=lambda msg, frac: self._update(job_id, progress=frac, message=msg),
+            )
+            self._update(job_id, status="done", progress=1.0, message="WAV 分軌包已完成")
+        except Exception as exc:
+            logger.exception("Stems-pack job %s failed", job_id)
+            self._update(job_id, status="error", error=str(exc), message=f"打包失敗：{exc}")
 
     def _run_drum_track_worker(self, job_id: str, project_id: str, drum_track: Optional[Path]) -> None:
         projects_root = get_projects_root()

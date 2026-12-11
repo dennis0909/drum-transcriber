@@ -201,6 +201,13 @@ async def attach_song_drum_track(song_id: str, file: UploadFile = File(...)) -> 
     return job_manager.submit_drum_track_job(song_id, _load_score(project_dir).meta.title, upload)
 
 
+@router.post("/{song_id}/stems-pack", response_model=JobState)
+async def build_song_stems_pack(song_id: str) -> JobState:
+    """Zip drums, drum parts, guitar, bass, vocals, piano, other, backing and the transcribed drums as WAV."""
+    project_dir = _safe_project_dir(song_id)
+    return job_manager.submit_stems_pack_job(song_id, _load_score(project_dir).meta.title)
+
+
 @router.delete("/{song_id}/drum-track", response_model=JobState)
 async def detach_song_drum_track(song_id: str) -> JobState:
     project_dir = _safe_project_dir(song_id)
@@ -488,7 +495,7 @@ async def stream_media_track(
 @router.get("/{song_id}/exports/{kind}")
 async def download_export(
     song_id: str,
-    kind: Literal["pdf", "midi", "compare_mp3", "backing_plus_mp3", "html"],
+    kind: Literal["pdf", "midi", "compare_mp3", "backing_plus_mp3", "html", "stems_pack"],
     download: int = Query(0),
 ) -> FileResponse:
     project_dir = _safe_project_dir(song_id)
@@ -501,6 +508,7 @@ async def download_export(
         "compare_mp3": ("compare_mix.mp3", "audio/mpeg", f"{title_clean}_左原曲右採譜.mp3"),
         "backing_plus_mp3": ("backing_plus_drums.mp3", "audio/mpeg", f"{title_clean}_無鼓伴奏加採譜鼓.mp3"),
         "html": ("drum_score.html", "text/html", f"{title_clean}_鼓譜.html"),
+        "stems_pack": ("stems_pack.zip", "application/zip", f"{title_clean}_WAV分軌.zip"),
     }
     filename, media_type, dl_name = mapping[kind]
     path = project_dir / "exports" / filename

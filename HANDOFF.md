@@ -155,6 +155,7 @@ drum-transcriber/
   - `GET /api/songs/{song_id}/render-systems`、`GET /api/songs/{song_id}/waveform`
   - `GET /api/songs/{song_id}/media/{track}`、`GET /api/songs/{song_id}/exports/{kind}`
   - `GET /api/songs/{song_id}/media/custom_mix?mix=original:0.78:-0.85,synth:0.95:0.85` → 依自訂混音（音軌:音量:聲像，聲像公式同 Web Audio StereoPannerNode）由 ffmpeg 混成一軌 mp3，快取為 `exports/mix_<hash>.mp3`（每首保留最新 4 個），供慢速播放用。
+  - `POST /api/songs/{song_id}/stems-pack` → JobState（`source_type: "stems_pack"`）：第一次會用 htdemucs_6s（`stage1_separate.split_instruments`，約 40 秒，權重在 `model_cache/`）把吉他/貝斯/人聲/鋼琴/其他分到 `stems/instruments/`，再由 `stems_pack.build_stems_pack` 打包 `exports/stems_pack.zip`（不壓縮，約 0.5GB/首）；`GET .../exports/stems_pack?download=1` 下載。內容：01_drums（掛鼓軌時是原始鼓軌）、02–06 樂器、07 無鼓伴奏、08 採譜合成鼓、drum_parts/ 6 軌，全部從第 0 秒逐點對齊。
 
 ---
 
@@ -207,3 +208,5 @@ drum-transcriber/
 - **快捷鍵**：Space 播放/暫停、A/B 循環起點/終點、←/→ 上/下一小節、J/K 下/上一個待覆核、L 循環小節、E 編輯、Shift+點擊延伸循環、Esc 關閉、⌘Z 復原（編輯器內）。
 - **節拍器**：在 AudioContext 時鐘上預先排程（lookahead 120ms）。播放列「節拍器」右側箭頭開設定面板（手機在混音抽屜）：Click 開關（播放中即時生效）、4/8/16 分音符可複選（8/16 分由相鄰 AI 拍點等分，跟著速度變化）、第 1 拍重音、音量。點擊時間表 `buildClickTrack()`，切換時從最後一個已排程的 click 之後接續，不會重複響。
 - **原始鼓軌**：標頭「上傳原始鼓軌」→ 確認會覆蓋目前鼓譜 → 任務進度（SSE）→ 完成後重新載入；已掛鼓軌時顯示「原始鼓軌採譜｜改回」。改回時還原的分軌會更新修改時間（`os.utime`），播放快取（`stream_drums.mp3`、`drums_ab.mp3`、`mix_*.mp3`）才會重新轉檔。
+- **鼓譜排版**：鼓譜上方切換每行「4 小節 / 一小節 / 2 拍」（`GET /render-systems?layout=bars|bar|half`，存在 localStorage）；PDF 固定 4 小節一行。
+- **WAV 分軌包**：「匯出」選單最後一項；任務完成後自動下載。

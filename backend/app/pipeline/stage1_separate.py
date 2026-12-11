@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 DEMUCS_MODEL = "htdemucs_ft.yaml"
 DRUMSEP_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"
+INSTRUMENT_MODEL = "htdemucs_6s.yaml"
+INSTRUMENT_STEMS: tuple[str, ...] = ("guitar", "bass", "vocals", "piano", "other")
 
 CANONICAL_STEMS: tuple[str, ...] = (
     "drums",
@@ -220,3 +222,44 @@ def separate_audio(
         return canonical_paths
     finally:
         shutil.rmtree(tmp_1a, ignore_errors=True)
+
+
+def split_instruments(audio_path: Path, out_dir: Path, model_cache_dir: Path) -> dict[str, Path]:
+    """Stage 1C (on demand): full mix -> guitar / bass / vocals / piano / other with Demucs htdemucs_6s.
+
+    Output is sample-aligned with the Stage 1A stems (same source, same length). Skipped when already newer
+    than the source audio.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    targets = {name: out_dir / f"{name}.wav" for name in INSTRUMENT_STEMS}
+    src_mtime = Path(audio_path).stat().st_mtime
+    if all(t.exists() and t.stat().st_mtime >= src_mtime for t in targets.values()):
+        return targets
+
+    from audio_separator.separator import Separator
+
+    tmp = out_dir / "_tmp_6s"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    sep = None
+    try:
+        sep = Separator(
+            log_level=logging.WARNING,
+            model_file_dir=str(model_cache_dir),
+            output_dir=str(tmp),
+            output_format="WAV",
+            use_soundfile=False,
+        )
+        sep.load_model(model_filename=INSTRUMENT_MODEL)
+        for path in _resolve_output_paths(sep.separate(str(audio_path)), tmp):
+            tag = _extract_stem_tag(path)
+            if tag in targets:
+                shutil.move(str(path), str(targets[tag]))
+        missing = [n for n, t in targets.items() if not t.exists()]
+        if missing:
+            raise RuntimeError(f"htdemucs_6s did not produce: {missing}")
+        return targets
+    finally:
+        _release_torch_memory(sep)
+        shutil.rmtree(tmp, ignore_errors=True)
