@@ -2,7 +2,7 @@
 
 > 本文件彙整截至 **2026-12-10** 的完整系統架構、5 階段 AI 採譜與音訊管線實作細節、API / 資料格式、測試基準與開發踩坑紀錄，供後續接手開發或除錯的 AI 模型與工程師快速上手。
 > 2026-12-10 晚間更新：Stage 2/3 改為「ADTOF 證據仲裁」、拍點與大鼓時間修正、證據式測試與獨立鼓軌參考答案、前端 score-first 介面重構（見第 3、5、6、7 節）。
-> 2026-12-11 更新：基準曲移到 `data/benchmarks/`（與使用者曲庫分開）、「掛原始鼓軌採譜」功能、快速雙踏、乾淨鼓軌的 Crash 門檻與鈸滾奏前導判定（見第 3、4、5 節）。
+> 2026-12-11 更新：基準曲移到 `data/benchmarks/`（與使用者曲庫分開）、「掛原始鼓軌採譜」功能、乾淨鼓軌的 Crash 門檻與鈸滾奏前導判定（見第 3、4、5 節）；「快速雙踏」試做後撤回（Stage 3 第 8 點）。
 
 ---
 
@@ -100,7 +100,7 @@ drum-transcriber/
   1. `htdemucs_ft.yaml`：原曲分離為 `drums.wav` 與非鼓混合伴奏 `no_drums.wav`。
   2. `MDX23C-DrumSep-aufr33-jarredou.ckpt`：將 `drums.wav` 拆為 6 條標準子軌：`kick`, `snare`, `toms`, `hh`, `ride`, `crash`（全部位於 `stems/`）。
 - 若 `CANONICAL_STEMS` 均已存在且 > 1KB，預設命中快取（`force_separate=False` 時跳過 Stage 1）。
-- **已知限制**：MDX23C 常把高音桶鼓分進 snare 軌、在混音中把 crash 分得很弱；Stage 3 以 ADTOF 決定鼓的家族來補救。混音分離也可能完全丟失細節（例：《向陽 x 森》約 40 處快速雙踏的第二下在 drums 軌裡不存在），這類情況只能靠「掛原始鼓軌」。
+- **已知限制**：MDX23C 常把高音桶鼓分進 snare 軌、在混音中把 crash 分得很弱；Stage 3 以 ADTOF 決定鼓的家族來補救。混音分離也會讓部分鼓點被遮蔽（例：《向陽 x 森》混音中約一半的 Crash 與部分桶鼓），這類情況只能靠「掛原始鼓軌」。
 - `split_drum_stems()`：Stage 1B（MDX23C 6 軌細分）獨立函式，原始鼓軌也走這裡。
 
 ### Stage 2 (`stage2_structure.py`)
@@ -121,7 +121,7 @@ drum-transcriber/
   5. **Disco 開合鈸**：反拍 HO 之後的正拍若 ADTOF HH ≥ 0.25，記為 `HF`（腳踩合鈸），不再整個刪掉。
   6. **大鼓起音**：`_align_kick_onset()` 對齊 kick 軌 1.5–8 kHz 擊槌聲（35–180Hz 鼓身慢 15–20ms，過去 BD 比同時擊打的鈸/小鼓晚 12–22ms）。
   7. **拍格相位對齊 (`_phase_align_grid`)**：融合 kick/snare 後，以其相對最近拍點的中位偏移（2–25ms 內）平移整個小節格點。
-  8. **快速雙踏**：ADTOF 大鼓去重窗 35ms；`_suppress_decay_echoes` 對 35–65ms 內的第二下要求擊槌頻帶有新瞬態（`_fresh_click`）才保留；量化時兩下會擠進同一格者（35–90ms）改寫為 32 分（`_separate_fast_doubles` / `_assign_division_slots`，前一下放前一個 32 分格）。
+  8. **大鼓去重窗維持 65ms，不要縮小**：《向陽 x 森》原始鼓軌約 80% 的大鼓在擊槌瞬態前 45–50ms 有一層較弱的低頻（疊層音色），ADTOF 與 kick 軌都會在那裡多觸發一次。2026-12-11 曾把窗縮到 35ms 想抓「快速雙踏」，結果把單擊寫成 34 組假雙踏（大鼓 378→410 顆），使用者指出大鼓太多後撤回。65ms 內保留較強的那下（擊槌那下）。要支援真正的快速雙踏，必須先有前一下也帶擊槌瞬態的證據。
   9. **乾淨鼓軌模式 (`clean_drums`)**：orchestrator 偵測到 `drum_track.json` 時傳入；Crash 升格改用 CY ≥ 0.30、相對路徑 CY ≥ 0.40（乾淨鼓軌上開鈸的 CY 可達 0.15–0.22，混音門檻會誤升 Crash）。
   10. **鈸滾奏 (`_detect_cymbal_rolls` + Stage 2 前導判定)**：包絡先經 `swell_envelope_db()`（-100dB 地板 + 2 幀最大值保持，填平滾奏起伏但保留 Crash 的突然起音）；漸強在下一個有鼓小節的正拍截止；落在無鼓小節且下一小節有鼓時，該小節改為有鼓並記 RC（原始鼓軌前面是數位靜音時 Stage 2 會漏判）。
 - 既有融合規則仍在：`_suppress_decay_echoes` 餘音回彈、kick/snare 低頻串音比、Floor Tom 共振誤觸防護、`KMeans(log2 F0)` 分 T1/T2/FT、`_detect_cymbal_rolls`（因果濾波 RC）、Ride 起音上升比、Crash Wash Bloom、`_smooth_cymbal_consistency`、`_quantize_bars`（16 分 / 3 / 6 / 32 分）與四肢 + 單鈸互斥。
@@ -163,7 +163,7 @@ drum-transcriber/
 2. `link-song`（Slash - Nothing to Say, 170.2 BPM, 238 小節）：多速前奏、Ride 獨立性；B35/B81/B193 等桶鼓過門曾被分進 snare 軌；副歌第 3 拍多為空（第 1 拍 crash 餘音），不再補鈸。
 3. `link-song-fe01a4`（美秀集團 - 我要你愛, 148.0 BPM, 158 小節）：Disco 反拍 HO + 正拍 HF 合鈸、大量 Tom 過門、0 Ride。
 4. `link-song-b6bbf3`（hue 爛情歌, 103.0 BPM, 154 小節）：恆定拍速、B53–59 Ride + HH、B61–68 副歌 Open HH、B148 收尾。
-- **獨立鼓軌參考答案**：使用者上傳的 `向陽-x-森-drum`（《向陽 x 森(Drum)》）是同一次錄音的原始鼓軌（比混音早 23ms），曲庫的《向陽 x 森》已掛上它採譜（召回：大鼓 0.99、小鼓 0.99、桶鼓 0.87、HH 0.96、Crash 1.00）。其高信心 ADTOF 事件已存成 `backend/tests/fixtures/xiangyang_drum_track_reference.json`，`test_xiangyang_matches_isolated_drum_track` 以此量原曲轉譜的各聲部精確率/召回率（2026-12-10：大鼓 0.87/0.95、小鼓 0.91/0.97、桶鼓 0.61/0.73、HH 召回 0.93、Crash 0.44/0.50；舊版 Crash 為 0.15/0.43）。
+- **獨立鼓軌參考答案**：使用者上傳的 `向陽-x-森-drum`（《向陽 x 森(Drum)》）是同一次錄音的原始鼓軌（比混音早 23ms），曲庫的《向陽 x 森》已掛上它採譜（精確率/召回：大鼓 0.89/0.98、小鼓 0.91/0.99、桶鼓 0.62/0.87、HH 0.51/0.96、Crash 0.35/1.00；參考答案只收高信心事件，精確率是下限）。其高信心 ADTOF 事件已存成 `backend/tests/fixtures/xiangyang_drum_track_reference.json`，`test_xiangyang_matches_isolated_drum_track` 以此量原曲轉譜的各聲部精確率/召回率（2026-12-10：大鼓 0.87/0.95、小鼓 0.91/0.97、桶鼓 0.61/0.73、HH 召回 0.93、Crash 0.44/0.50；舊版 Crash 為 0.15/0.43）。
 
 ### 常用指令（皆在 `backend/` 下）
 - **後端測試（36 項）**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/pytest tests/test_benchmark.py tests/test_api.py -v`

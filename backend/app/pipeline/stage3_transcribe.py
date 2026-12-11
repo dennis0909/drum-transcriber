@@ -46,7 +46,6 @@ CRASH_RELATIVE_MIN_RATIO = 0.25
 CRASH_PROMOTE_MIN_CY_CLEAN = 0.30
 CRASH_RELATIVE_MIN_CY_CLEAN = 0.40
 HF_CLOSE_MIN_HH = 0.25
-KICK_DOUBLE_MIN_MS = 35.0
 
 UPPER_CYMBAL_VOICES: frozenset[str] = frozenset({"CR2", "CR", "RC", "HH", "HO", "RD", "RB"})
 
@@ -253,37 +252,13 @@ def _valley_rms(
     return _window_rms(y_filt, sr, t - 0.014, 10.0, 10.0)
 
 
-def _fresh_click(y_click: np.ndarray, sr: int, prev_t: float, t: float) -> bool:
-    """True when a second kick carries its own beater click above the valley left by the first."""
-    step = max(1, int(0.003 * sr))
-
-    def _rms_range(a: float, b: float, pick: str) -> float:
-        vals = [
-            float(np.sqrt(np.mean(y_click[k : k + step] ** 2)))
-            for k in range(max(0, int(a * sr)), max(0, int(b * sr)) - step + 1, max(1, step // 2))
-        ]
-        if not vals:
-            return 0.0
-        return min(vals) if pick == "min" else max(vals)
-
-    valley = _rms_range(prev_t + 0.008, t - 0.002, "min")
-    att = _rms_range(t - 0.003, t + 0.010, "max")
-    prev_att = _rms_range(prev_t - 0.003, prev_t + 0.010, "max")
-    return att >= 2.5 * max(valley, 1e-6) and att >= 0.35 * prev_att
-
-
 def _suppress_decay_echoes(
     candidates: list[tuple[float, float, float, float]],
     y_filt: np.ndarray,
     sr: int,
     kind: str,
-    y_click: Optional[np.ndarray] = None,
 ) -> list[tuple[float, float, float, float]]:
-    """Reject secondary tail/decay ripple triggers shortly after real hits while preserving true doubles.
-
-    With ``y_click`` (kick beater band), a second kick 35-65 ms after the first is kept when it has its own
-    click: fast doubles leave the body ringing, so the body band alone cannot see them.
-    """
+    """Reject secondary tail/decay ripple triggers shortly after real hits while preserving true doubles."""
     params = {
         "kick": (65.0, 115.0, 0.44, 1.30),
         "snare": (50.0, 80.0, 0.35, 1.25),
@@ -302,9 +277,6 @@ def _suppress_decay_echoes(
         prev_t, prev_pk, prev_rw, prev_conf = kept[-1]
         dt_ms = (t - prev_t) * 1000.0
         if dt_ms < dedup_ms:
-            if y_click is not None and dt_ms >= KICK_DOUBLE_MIN_MS and _fresh_click(y_click, sr, prev_t, t):
-                kept.append((t, pk, rw, conf))
-                continue
             if (rw * (0.7 + 0.3 * conf)) > (prev_rw * (0.7 + 0.3 * prev_conf)):
                 kept[-1] = (t, pk, rw, conf)
             continue
@@ -853,61 +825,6 @@ def _limit_slot_limbs(events: list[HitEvent]) -> list[HitEvent]:
 CORE_FAMILY: dict[str, str] = {"BD": "k", "SD": "s", "SR": "s", "T1": "t", "T2": "t", "FT": "t"}
 
 
-def _is_fast_double(h1: RawHit, h2: RawHit) -> bool:
-    return (
-        h1 is not h2
-        and h1.voice in CORE_FAMILY
-        and h2.voice in CORE_FAMILY
-        and CORE_FAMILY[h1.voice] == CORE_FAMILY[h2.voice]
-        and 0.035 <= abs(h2.time_sec - h1.time_sec) <= 0.09
-    )
-
-
-def _separate_fast_doubles(
-    by_beat: dict[int, list[tuple[float, RawHit]]],
-    beats_per_bar: int,
-) -> set[int]:
-    """Keep two distinct same-family strokes 35-90 ms apart (e.g. a kick drag into the beat) as two notes.
-
-    A first stroke that the beat snap pulled into the next beat goes back to the end of its own beat, and every
-    beat where such a pair would round into one 16th notehead is returned so it is written on the 32nd grid.
-    """
-    for b in range(1, beats_per_bar):
-        for off, h in list(by_beat[b]):
-            if off < 0.0 and any(o2 >= 0.0 and _is_fast_double(h, h2) for o2, h2 in by_beat[b]):
-                by_beat[b].remove((off, h))
-                by_beat[b - 1].append((1.0 + off, h))
-
-    forced: set[int] = set()
-    for b in range(beats_per_bar):
-        following = [(off + 1.0, h) for off, h in by_beat.get(b + 1, [])]
-        for off, h in by_beat[b]:
-            if any(
-                int(round(off2 * 4.0)) == int(round(off * 4.0)) and _is_fast_double(h, h2)
-                for off2, h2 in by_beat[b] + following
-            ):
-                forced.add(b)
-    return forced
-
-
-def _assign_division_slots(beat_items: list[tuple[float, RawHit]], division: int) -> list[int]:
-    """Nearest subdivision slot per hit; on a 32nd grid the first stroke of a fast double that would share
-    its partner's slot moves one 32nd earlier so both strokes stay visible."""
-    slots = [int(np.clip(round(off * division), 0, division - 1)) for off, _ in beat_items]
-    if division != 8:
-        return slots
-    order = sorted(range(len(beat_items)), key=lambda i: beat_items[i][1].time_sec)
-    for pos, i in enumerate(order):
-        h = beat_items[i][1]
-        partner = next((j for j in order[pos + 1 :] if _is_fast_double(h, beat_items[j][1])), None)
-        if partner is None or slots[partner] != slots[i] or slots[i] == 0:
-            continue
-        target = slots[i] - 1
-        if not any(slots[k] == target and beat_items[k][1].voice == h.voice for k in range(len(beat_items))):
-            slots[i] = target
-    return slots
-
-
 def _quantize_bars(
     hits: list[RawHit],
     bar_frames: list[dict],
@@ -999,7 +916,6 @@ def _quantize_bars(
         for bp, h in bucket:
             b = int(np.clip(np.floor(bp + beat_snap), 0, beats_per_bar - 1))
             by_beat[b].append((bp - b, h))
-        collapsing = _separate_fast_doubles(by_beat, beats_per_bar)
 
         for b in range(beats_per_bar):
             beat_items = by_beat[b]
@@ -1039,8 +955,6 @@ def _quantize_bars(
                     if len(occ_3) == 3 and mean_3 < 0.55 * max(mean_16, 1e-4) and max_3 < 0.10:
                         chosen_div = 3
 
-            if chosen_div is None and beat_dur >= 0.48 and b in collapsing:
-                chosen_div = 8
             if chosen_div is None and beat_dur >= 0.48:
                 core_pts = [
                     (off, CORE_FAMILY[h.voice])
@@ -1059,7 +973,8 @@ def _quantize_bars(
 
             if chosen_div in (3, 6, 8):
                 tup_slots: list[list[HitEvent]] = [[] for _ in range(chosen_div)]
-                for (off, h), slot in zip(beat_items, _assign_division_slots(beat_items, chosen_div)):
+                for off, h in beat_items:
+                    slot = int(np.clip(round(off * chosen_div), 0, chosen_div - 1))
                     err = abs(off - slot / chosen_div)
                     snap_errors.append(err)
                     hit_confs.append(h.confidence)
@@ -1320,7 +1235,7 @@ def _fuse_kick_hits(
                     continue
             cands.append((t, pk, rw, 0.92))
 
-    clean = _suppress_decay_echoes(cands, y_kick_f, sr, "kick", y_click=y_kick_click)
+    clean = _suppress_decay_echoes(cands, y_kick_f, sr, "kick")
     kick_p90 = float(np.percentile([p for _, p, _, _ in clean], 90)) if clean else kick_p95
     hits = [
         RawHit("kick", "BD", t, pk, rw, _scale_velocity(pk, kick_p90, 75, 124), confidence=round(conf, 3))
