@@ -638,6 +638,25 @@ def test_ringing_crash_needs_its_own_strike_on_clean_drums() -> None:
     assert [h.time_sec for h in out if h.stem == "hh"] == [1.5]
 
 
+def test_grace_strokes_merge_only_when_faster_than_a_32nd() -> None:
+    from app.pipeline.adtof_adapter import DEFAULT_THRESHOLDS
+    from app.pipeline.stage3_transcribe import RawHit, _Evidence, _merge_grace_strokes
+
+    fps = 100
+    act = np.zeros((700, 5), dtype=np.float32)
+    for t, sd in ((1.000, 0.75), (1.055, 0.40), (5.000, 0.70), (5.040, 0.70)):
+        act[int(round(t * fps)), 1] = sd
+    slow = {"start_sec": 0.0, "end_sec": 2.7808, "beat_times": [0.0, 0.6952, 1.3904, 2.0856], "is_tacet": False}  # 86 BPM
+    fast = {"start_sec": 4.0, "end_sec": 5.412, "beat_times": [4.0, 4.353, 4.706, 5.059], "is_tacet": False}  # 170 BPM
+    hits = [RawHit("snare", "SD", t, 0.3, 0.1, 100, 0.9) for t in (1.0, 1.055, 5.0, 5.040)]
+    kept = _merge_grace_strokes(hits, [slow, fast], _Evidence(act, fps))
+    # 55 ms at 86 BPM is 0.63 of a 32nd: one stroke (the one ADTOF hears); 40 ms at 170 BPM is a real 32nd pair.
+    assert [h.time_sec for h in kept] == [1.0, 5.0, 5.040]
+
+    assert _Evidence(act, fps).rescue_min("TT") == 0.10
+    assert _Evidence(act, fps, unmasked=True).rescue_min("TT") == DEFAULT_THRESHOLDS["toms"]
+
+
 def test_xiangyang_matches_isolated_drum_track(score: ScoreDocument) -> None:
     # Ground truth from the isolated studio drum track of the same take (tests/fixtures): confident ADTOF peaks
     # on clean drums, mapped to mix time. Bounds sit just under the 2026-12-10 results (old pipeline in brackets).

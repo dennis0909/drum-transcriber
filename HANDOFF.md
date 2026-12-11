@@ -115,7 +115,7 @@ drum-transcriber/
 - **ADTOF (`adtof_adapter.py`)**：於 `drums.wav` 執行 `ADTOF-pytorch FrameRNN`（**強制 CPU**），回傳 `AdtofOutput(peaks, act)`；`act` 為 `[T, 5]` 逐幀機率（BD/SD/TT/HH/CY，CY 含 ride），快取於 `stems/adtof_act.npz`（以 drums.wav 大小 + mtime 為鍵）。
 - **證據仲裁 (`_Evidence`)**：查詢任一時間點 ±30ms 的各家族 ADTOF 機率；無 ADTOF 時一律回 1.0（DSP 後備行為不變）。核心原則：**ADTOF 決定家族、分軌負責子聲部與時間**。
   1. **桶鼓改道**：snare 軌的鼓點若 ADTOF 判 TT（TT ≥ 0.40、TT ≥ 1.5×SD、SD < 0.45）→ 改走桶鼓；SD < 0.20 直接改，0.20–0.45 模糊區另需 snare 軌響線/鼓身比低於該曲真小鼓 4dB（敲桶鼓也會讓響線共振，不能只看響線）。高信心 ADTOF 桶鼓若 toms 軌為空而 snare 軌有能量，也以 snare 軌補回。音高用 toms+snare 合軌估（見已知限制）。
-  2. **救援門檻**：只靠分軌偵測、ADTOF 沒出峰的鼓點，需該家族次門檻機率：BD ≥ 0.06、桶鼓 TT ≥ 0.10、鈸 HH/CY ≥ 0.06；鬼音 SG 需 SD ≥ 0.08（否則是串音）。響亮的 SD 不設門檻（例：fe01a4 B128–139 換了音色的反拍，ADTOF 聽成大鼓但確為反拍）。
+  2. **救援門檻**：只靠分軌偵測、ADTOF 沒出峰的鼓點，需該家族次門檻機率：BD ≥ 0.06、桶鼓 TT ≥ 0.10、鈸 HH/CY ≥ 0.06；鬼音 SG 需 SD ≥ 0.08（否則是串音）。響亮的 SD 不設門檻（例：fe01a4 B128–139 換了音色的反拍，ADTOF 聽成大鼓但確為反拍）。乾淨鼓軌（`_Evidence(unmasked=True)`，`rescue_min()`）改用 ADTOF 自己的出峰門檻（BD/SD/SG 0.22、TT 0.28，響亮的 SD 也要）：原始鼓軌上低於此的分軌鼓點都是串音或共鳴（大鼓下的小鼓響線、大鼓後的桶鼓共鳴），一顆都不在參考答案裡。
   3. **Crash 升格（crash 軌不乾淨時）**：延音/洗鈸規則升 CR 需 CY ≥ 0.12；另有相對證據路徑 CY ≥ 0.15 且 CY ≥ 0.25×HH 也升 CR。以獨立鼓軌驗證：舊規則 52 顆 HH 全被升成 Crash（精確率 13%），新門檻精確率 67%、召回 75%。
   4. **補點規則需打擊證據**：`_recover_wash_cymbal_beats` 只在 ADTOF HH/CY ≥ 0.06 或鈸頻帶起音 ≥ 2.5dB 時補鈸（餘音不是新的一擊）。
   5. **Disco 開合鈸**：反拍 HO 之後的正拍若 ADTOF HH ≥ 0.25，記為 `HF`（腳踩合鈸），不再整個刪掉。
@@ -125,6 +125,7 @@ drum-transcriber/
   9. **乾淨鼓軌模式 (`clean_drums`)**：orchestrator 偵測到 `drum_track.json`，或上傳的歌本身就是純鼓錄音（`drum_track.source_is_drums_only`：no_drums 比 drums 低 20dB 以上；一般混音是 +3～+7dB、純鼓錄音 −40dB，`meta.models_used.drum_audio` 會標示）時傳入；Crash 升格改用 CY ≥ 0.30、相對路徑 CY ≥ 0.40（乾淨鼓軌上開鈸的 CY 可達 0.15–0.22，混音門檻會誤升 Crash）。
   10. **鈸滾奏 (`_detect_cymbal_rolls` + Stage 2 前導判定)**：包絡先經 `swell_envelope_db()`（-100dB 地板 + 2 幀最大值保持，填平滾奏起伏但保留 Crash 的突然起音）；漸強在下一個有鼓小節的正拍截止；落在無鼓小節且下一小節有鼓時，該小節改為有鼓並記 RC（原始鼓軌前面是數位靜音時 Stage 2 會漏判）。
   11. **Crash 延音中的再敲擊（乾淨鼓軌，`_demote_ringing_crashes`）**：原始鼓軌上 Crash 會響好幾秒，期間 ADTOF 的鈸類在每個大鼓/HH 底下被推到 0.3–0.44，過去被寫成一整排 Crash（例：開鈸 16 分音符全標成 Crash）。前一下 Crash 1.4 秒內、CY < 0.44 的 Crash 不算新敲擊：ADTOF HH ≥ 0.06 改成 HH/HO，否則視為延音刪除。原始鼓軌上確認過的 Crash 全部 ≥ 0.4455。
+  12. **裝飾音合併 (`_merge_grace_strokes`)**：同一顆鼓兩下相隔小於當下 32 分音符的 0.7 倍（86 BPM 約 61ms、170 BPM 約 31ms，快歌的 32 分音符不受影響），就是裝飾音＋主擊（flam/drag），格子放不下，只寫 ADTOF 較強的那下。原始鼓軌上被合併的小鼓/桶鼓對（54–58ms、46–49ms），參考答案都只記一下；混音的 4 首測試歌沒有這種音對，結果不變。
 - 既有融合規則仍在：`_suppress_decay_echoes` 餘音回彈、kick/snare 低頻串音比、Floor Tom 共振誤觸防護、`KMeans(log2 F0)` 分 T1/T2/FT、`_detect_cymbal_rolls`（因果濾波 RC）、Ride 起音上升比、Crash Wash Bloom、`_smooth_cymbal_consistency`、`_quantize_bars`（16 分 / 3 / 6 / 32 分）與四肢 + 單鈸互斥。
 - **Cue**：「32分音符過門」只標含小鼓/桶鼓的 32 分音型（單純 32 分雙踏不標）。
 
