@@ -19,15 +19,25 @@ import { customMixUrl, mediaUrl, type MediaTrack, type MixEntry } from "../api/c
 import { findBarIndexAt, playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
 import type { DrumKitOption, LoopRange, ScoreDocument } from "../types/score";
 
-const MIN_RATE = 0.1;
-const RATE_STEP = 0.05;
-const MOBILE_SPEED_CYCLE = [1.0, 0.75, 0.5, 0.25];
+const RATE_STOPS = [0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+const MIN_RATE = RATE_STOPS[0];
+const MOBILE_SPEED_CYCLE = [1.0, 0.8, 0.6, 0.5, 0.25];
 const METRO_LOOKAHEAD_SEC = 0.12;
 const TRAINER_STEP = 0.05;
 const MIX_RELOAD_DEBOUNCE_MS = 600;
 
-function clampRate(rate: number): number {
-  return Math.min(1, Math.max(MIN_RATE, Math.round(rate * 100) / 100));
+function nearestStopIndex(rate: number): number {
+  let best = 0;
+  RATE_STOPS.forEach((r, i) => {
+    if (Math.abs(r - rate) < Math.abs(RATE_STOPS[best] - rate)) best = i;
+  });
+  return best;
+}
+
+/** Next stop in the given direction; the trainer can leave the rate between stops. */
+function stepRate(rate: number, dir: 1 | -1): number {
+  if (dir > 0) return RATE_STOPS.find((r) => r > rate + 0.001) ?? 1;
+  return [...RATE_STOPS].reverse().find((r) => r < rate - 0.001) ?? MIN_RATE;
 }
 
 function isSlowRate(rate: number): boolean {
@@ -1052,11 +1062,11 @@ export function MultiTrackPlayer({
   const speedControl = (
     <div
       className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg px-1.5 py-1"
-      title="播放速度 0.1–1.0x（保持音高）"
+      title="播放速度 0.25–1.0x，每格 0.1（保持音高）"
     >
       <button
         type="button"
-        onClick={() => onPlaybackRateChange(clampRate(playbackRate - RATE_STEP))}
+        onClick={() => onPlaybackRateChange(stepRate(playbackRate, -1))}
         disabled={playbackRate <= MIN_RATE}
         className={stepBtn}
         aria-label="減速"
@@ -1065,17 +1075,17 @@ export function MultiTrackPlayer({
       </button>
       <input
         type="range"
-        min={MIN_RATE}
-        max={1}
-        step={RATE_STEP}
-        value={playbackRate}
-        onChange={(e) => onPlaybackRateChange(clampRate(parseFloat(e.target.value)))}
+        min={0}
+        max={RATE_STOPS.length - 1}
+        step={1}
+        value={nearestStopIndex(playbackRate)}
+        onChange={(e) => onPlaybackRateChange(RATE_STOPS[Number(e.target.value)])}
         className={`${isMobile ? "flex-1 h-2" : "w-24 h-1.5"} accent-sky-400 cursor-pointer`}
         aria-label="播放速度"
       />
       <button
         type="button"
-        onClick={() => onPlaybackRateChange(clampRate(playbackRate + RATE_STEP))}
+        onClick={() => onPlaybackRateChange(stepRate(playbackRate, 1))}
         disabled={playbackRate >= 1}
         className={stepBtn}
         aria-label="加速"
@@ -1335,7 +1345,7 @@ export function MultiTrackPlayer({
                 className={`px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono font-bold min-w-[2.6rem] text-center cursor-pointer ${
                   isSlowRate(playbackRate) ? "text-violet-300" : "text-slate-100"
                 }`}
-                aria-label="切換播放速度（混音面板可細調 0.1–1.0x）"
+                aria-label="切換播放速度（混音面板可細調 0.25–1.0x）"
               >
                 {rateLabel}
               </button>
