@@ -1,0 +1,5 @@
+out/
+exports/
+vendor/
+.venv-adtstr/
+hf_cache/
