@@ -3,6 +3,7 @@
 > 本文件彙整截至 **2026-12-10** 的完整系統架構、5 階段 AI 採譜與音訊管線實作細節、API / 資料格式、測試基準與開發踩坑紀錄，供後續接手開發或除錯的 AI 模型與工程師快速上手。
 > 2026-12-10 晚間更新：Stage 2/3 改為「ADTOF 證據仲裁」、拍點與大鼓時間修正、證據式測試與獨立鼓軌參考答案、前端 score-first 介面重構（見第 3、5、6、7 節）。
 > 2026-12-11 更新：基準曲移到 `data/benchmarks/`（與使用者曲庫分開）、「掛原始鼓軌採譜」功能、乾淨鼓軌的 Crash 門檻與鈸滾奏前導判定（見第 3、4、5 節）；「快速雙踏」試做後撤回（Stage 3 第 8 點）。
+> 2026-12-14 更新：以人工譜（Songsterr、鼓手影片下方的鼓譜）對答案找系統性錯誤，Stage 3 加入「ADTOF 跑原始混音」當第二意見（Stage 3 第 12 點、第 6 節第 10 點）。
 
 ---
 
@@ -125,6 +126,10 @@ drum-transcriber/
   9. **乾淨鼓軌模式 (`clean_drums`)**：orchestrator 偵測到 `drum_track.json`，或上傳的歌本身就是純鼓錄音（`drum_track.source_is_drums_only`：no_drums 比 drums 低 20dB 以上；一般混音是 +3～+7dB、純鼓錄音 −40dB，`meta.models_used.drum_audio` 會標示）時傳入；Crash 升格改用 CY ≥ 0.30、相對路徑 CY ≥ 0.40（乾淨鼓軌上開鈸的 CY 可達 0.15–0.22，混音門檻會誤升 Crash）。
   10. **鈸滾奏 (`_detect_cymbal_rolls` + Stage 2 前導判定)**：包絡先經 `swell_envelope_db()`（-100dB 地板 + 2 幀最大值保持，填平滾奏起伏但保留 Crash 的突然起音）；漸強在下一個有鼓小節的正拍截止；落在無鼓小節且下一小節有鼓時，該小節改為有鼓並記 RC（原始鼓軌前面是數位靜音時 Stage 2 會漏判）。
   11. **Crash 延音中的再敲擊（乾淨鼓軌，`_demote_ringing_crashes`）**：原始鼓軌上 Crash 會響好幾秒，期間 ADTOF 的鈸類在每個大鼓/HH 底下被推到 0.3–0.44，過去被寫成一整排 Crash（例：開鈸 16 分音符全標成 Crash）。前一下 Crash 1.4 秒內、CY < 0.44 的 Crash 不算新敲擊：ADTOF HH ≥ 0.06 改成 HH/HO，否則視為延音刪除。原始鼓軌上確認過的 Crash 全部 ≥ 0.4455。
+  12. **混音第二意見 (`run_adtof_on_mix` → `ev_mix`)**：非乾淨鼓軌時，ADTOF 也跑一次原始 `source.*`（CPU 約 3 秒，快取於專案目錄 `adtof_act_mix.npz`）。鼓 stem 上的 ADTOF 會被 Demucs/DrumSep 的分離錯誤帶偏，混音版不會。三條規則，門檻都以人工譜驗證：
+     - kick 軌補回的大鼓（stem ADTOF 沒出峰）需混音 BD ≥ 0.15（`RESCUE_MIX_MIN_BD`）；被擋下的多是貝斯滲進 kick 軌。傷心的人別聽慢歌 大鼓 F 0.80→0.83。
+     - HO → CR：混音 CY ≥ 0.5、HH < 0.1，且 crash 軌不低於 hh 軌 18dB（`_promote_mix_crashes`）。Slash 的 crash 被寫成 HO 的 131 顆中 125 顆答案是 crash；dB 條件擋掉《向陽 x 森》混音裡被混音 ADTOF 聽成鈸的開鈸（crash 軌低 34dB）。Slash 鈸 F 0.51→0.78。
+     - tom → 小鼓：混音 SD ≥ 0.3 且 ≥ 2×TT（`_reroute_mix_snares`）；Slash 多出的 tom 有 83% 在答案的小鼓上。真的 SD+FT 齊奏混音 TT 也高，不受影響。Slash tom F 0.47→0.57、小鼓 0.85→0.90。
 - 既有融合規則仍在：`_suppress_decay_echoes` 餘音回彈、kick/snare 低頻串音比、Floor Tom 共振誤觸防護、`KMeans(log2 F0)` 分 T1/T2/FT、`_detect_cymbal_rolls`（因果濾波 RC）、Ride 起音上升比、Crash Wash Bloom、`_smooth_cymbal_consistency`、`_quantize_bars`（16 分 / 3 / 6 / 32 分）與四肢 + 單鈸互斥。
 - **Cue**：「32分音符過門」只標含小鼓/桶鼓的 32 分音型（單純 32 分雙踏不標）。
 
@@ -197,6 +202,7 @@ drum-transcriber/
 
 ---
 9. **別用 ADTOF 驗證 ADTOF 門檻**：`xiangyang_drum_track_reference.json` 是原始鼓軌上 ADTOF ≥ 0.5 的峰值，任何「ADTOF 分數低就刪」的規則拿它量，精確率都會自動變好。2026-12-11 的「裝飾音合併＋乾淨鼓軌 ADTOF 門檻」就是這樣誤判的：刪掉的 8 顆小鼓、7 顆桶鼓、1 顆大鼓在分軌上的起音（+11～+70dB）和音量都跟正常音一樣，使用者聽了覺得前一版較對，已撤回。刪音前要有獨立證據（分軌起音、頻譜、對照組）。
+10. **用人工譜對答案（`experiments/adt_benchmark/`，分支 `exp/adt-benchmark`）**：Songsterr MIDI（`reference.py`）或鼓手影片下方的鼓譜（`strips.py` 抓頁面 → 人工讀成 `reference_tabs/<歌>/bars.txt` → `reference_omr.py` 以 2ms RMS kick/snare 起音對齊）。`run_modes.py <id>` 產生各方法的鼓點、`evaluate_ref.py` 算 P/R/F、`diff_ref.py` 列出「我們的譜 vs 答案」缺/多/標錯與最差小節。參考檔與影片只供個人非商業使用，留在 git 忽略的目錄。踏鈸 HF 譜上有但沒有模型聽得到，另算不含 HF 的分數。影片譜換頁偵測要用變化像素數，否則幾乎相同的兩頁會被合併。目前仍待處理的模式：傷心的人 約 90 顆 stem ADTOF 自己多出的反拍大鼓（混音 ADTOF 也有一部分認同，擋掉會傷 Slash）、再出發 SD+FT 齊奏被寫成大鼓、開鈸四分音符被寫成 Ride、閉鈸被寫成 HO、整排八分音符 crash 只抓到正拍。
 
 
 ## 7. 前端架構與操作
