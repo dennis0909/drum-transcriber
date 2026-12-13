@@ -11,7 +11,8 @@ from bench_common import CLASSES, OFFICIAL_THRESHOLDS, OUT, match, read_hits
 import adtof_pytorch as adtof
 from app.pipeline.adtof_adapter import ADTOF_FPS
 
-SONG_KEYS = {"link-song-b6bbf3": "hue 爛情歌", "link-song": "Slash Nothing to Say"}
+SONG_KEYS = {"link-song-b6bbf3": "hue 爛情歌", "link-song": "Slash Nothing to Say",
+             "link-song-69a363": "五月天 傷心的人別聽慢歌 (video score)", "link-song-7a3259": "任賢齊&阿牛 再出發 (video score)"}
 MODES = {"A": "hits_A_fusion.csv", "A_grid": "hits_A_fusion_grid.csv", "B": "hits_B_adtof_mix.csv",
          "C": "hits_C_adtof_stem.csv", "Cp": "hits_C_pipe_adtof_stem_projthr.csv",
          "D_stem": "hits_D_adtstr_stem.csv", "D_mix": "hits_D_adtstr_mix.csv"}
@@ -19,8 +20,14 @@ TOL = 0.05
 RNG = np.random.default_rng(7)
 
 
+def _merge(t, gap=0.015):
+    """One onset per class: unisons like T1+FT or CR+RD written in the same chord count once."""
+    t = np.sort(np.asarray(t, dtype=float))
+    return t[np.r_[True, np.diff(t) > gap]] if len(t) else t
+
+
 def by_class(rows):
-    d = {c: np.array(sorted(r[0] for r in rows if r[1] == c)) for c in CLASSES}
+    d = {c: _merge([r[0] for r in rows if r[1] == c]) for c in CLASSES}
     d["metal"] = np.sort(np.concatenate([d["hat"], d["cymbal"]]))
     return d
 
@@ -31,9 +38,11 @@ def prf(pred, ref, tol=TOL):
     return {"P": round(p, 3), "R": round(r, 3), "F": round(2 * p * r / max(1e-9, p + r), 3), "n": int(len(pred)), "tp": tp}
 
 
-def main():
-    out = {}
-    for key, name in SONG_KEYS.items():
+def main(keys):
+    path = OUT / "ref_results.json"
+    out = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    for key in keys or list(SONG_KEYS):
+        name = SONG_KEYS[key]
         ref_rows = read_hits(OUT / key / "hits_REF.csv")
         lo, hi = min(r[0] for r in ref_rows) - 0.3, max(r[0] for r in ref_rows) + 0.3
         ref = by_class(ref_rows)
@@ -45,7 +54,7 @@ def main():
 
         # alignment validation: hit-rate of each variant vs reference shifted by d
         val = {}
-        for m in ("A", "B", "C", "D_stem"):
+        for m in [m for m in ("A", "B", "C", "D_stem") if m in T]:
             curve = []
             for d in np.arange(-0.1, 0.1001, 0.005):
                 tp = sum(len(match(T[m][c], ref[c] + d, 0.025)[0]) for c in ("kick", "snare"))
@@ -62,6 +71,11 @@ def main():
             R["scores"][m]["macro4_metal_F"] = round(float(np.mean([R["scores"][m][c]["F"] for c in ("kick", "snare", "tom", "metal")])), 3)
             tp = sum(R["scores"][m][c]["tp"] for c in CLASSES); n = sum(R["scores"][m][c]["n"] for c in CLASSES)
             R["scores"][m]["all_P"] = round(tp / max(1, n), 3); R["scores"][m]["all_R"] = round(tp / max(1, sum(len(ref[c]) for c in CLASSES)), 3)
+        # pedal hi-hat (HF) is notated but practically inaudible under the kick; score hats without it as well
+        ref_nohf = by_class([r for r in ref_rows if r[2] != "HF"])
+        R["macro5_F_noHF"] = {m: round(float(np.mean([prf(by_class([r for r in modes[m] if r[2] != "HF"])[c], ref_nohf[c])["F"]
+                                                       for c in CLASSES])), 3) for m in T}
+        R["hat_noHF"] = {m: prf(by_class([r for r in modes[m] if r[2] != "HF"])["hat"], ref_nohf["hat"]) for m in T}
         R["scores_tol30"] = {m: {c: prf(T[m][c], ref[c], 0.03)["F"] for c in CLASSES} for m in ("A", "B", "C")}
 
         # fusion-exclusive hits: in A but not in B (and not in Cp = fusion's own ADTOF input); true per reference?
@@ -126,11 +140,13 @@ def main():
         for m in s:
             print(f"  {m:7s} macro5 {s[m]['macro5_F']:.3f} macro4 {s[m]['macro4_metal_F']:.3f} allP {s[m]['all_P']:.2f} allR {s[m]['all_R']:.2f} | " +
                   " ".join(f"{c}:{s[m][c]['P']:.2f}/{s[m][c]['R']:.2f}/{s[m][c]['F']:.2f}" for c in CLASSES + ("metal",)))
+        print("  macro5 without HF:", R["macro5_F_noHF"], "| hat noHF:", {m: (v["P"], v["R"], v["F"]) for m, v in R["hat_noHF"].items()})
         print("  fusion-exclusive vs B:", fx["B"])
         print("  fusion-exclusive vs Cp:", fx["Cp"])
         print("  articulation:", art)
-    (OUT / "ref_results.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    main(sys.argv[1:])

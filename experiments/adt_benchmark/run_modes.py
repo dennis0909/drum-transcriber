@@ -69,9 +69,11 @@ def score_hits(score: ScoreDocument, use_grid: bool) -> list[HitRow]:
     return rows
 
 
-def main() -> None:
-    meta = {}
-    for key, song in SONGS.items():
+def main(keys: list[str]) -> None:
+    meta_path = OUT / "modes_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    for key in keys or list(SONGS):
+        song = SONGS[key]
         out = OUT / key
         out.mkdir(parents=True, exist_ok=True)
         score = ScoreDocument.model_validate_json((song.bench_dir / "score.json").read_text(encoding="utf-8"))
@@ -105,8 +107,9 @@ def main() -> None:
             info["drum_track"] = json.loads((song.clean_dir / "drum_track.json").read_text(encoding="utf-8"))
         meta[key] = info
         print(key, info)
-    (OUT / "modes_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    main(sys.argv[1:])

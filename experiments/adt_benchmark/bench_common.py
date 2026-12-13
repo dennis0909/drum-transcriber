@@ -61,6 +61,10 @@ SONGS = {
     "xiangyang-sen": Song("xiangyang-sen", ROOT / "data/benchmarks/xiangyang-sen", ROOT / "data/projects/xiangyang-sen"),
     "link-song": Song("link-song", ROOT / "data/benchmarks/link-song", None),
     "link-song-b6bbf3": Song("link-song-b6bbf3", ROOT / "data/benchmarks/link-song-b6bbf3", None),
+    # drum covers with an on-screen score (golden reference transcribed from the video); read-only library projects
+    "link-song-69a363": Song("link-song-69a363", ROOT / "data/projects/link-song-69a363", None),
+    "link-song-74b71e": Song("link-song-74b71e", ROOT / "data/projects/link-song-74b71e", None),
+    "link-song-7a3259": Song("link-song-7a3259", ROOT / "data/projects/link-song-7a3259", None),
 }
 
 HitRow = tuple[float, str, str, int, float]  # time_sec, class5, articulation, velocity, confidence
