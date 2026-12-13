@@ -34,21 +34,26 @@ def ffmpeg(*args: str) -> None:
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args], check=True)
 
 
-for key, song in SONGS.items():
-    score = ScoreDocument.model_validate_json((song.bench_dir / "score.json").read_text(encoding="utf-8"))
-    out = EXPORTS / key
-    out.mkdir(parents=True, exist_ok=True)
-    for name, fn in RENDER.items():
-        src = OUT / key / fn
-        if not src.exists():
-            continue
-        wav = out / f"{name}_synth.wav"
-        render(score, read_hits(src), wav)
-        ffmpeg("-i", str(wav), "-c:a", "libmp3lame", "-b:a", "192k", str(out / f"{name}_synth.mp3"))
-        ffmpeg("-i", str(song.drum_stem), "-i", str(wav), "-filter_complex",
-               "[0:a]aformat=channel_layouts=stereo,pan=mono|c0=0.5*c0+0.5*c1[l];"
-               "[1:a]aformat=channel_layouts=stereo,pan=mono|c0=0.5*c0+0.5*c1[r];"
-               "[l][r]join=inputs=2:channel_layout=stereo[out]",
-               "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "192k", str(out / f"{name}_LR_stem-vs-synth.mp3"))
-        wav.unlink()
-        print(key, name)
+def main() -> None:
+    for key, song in SONGS.items():
+        score = ScoreDocument.model_validate_json((song.bench_dir / "score.json").read_text(encoding="utf-8"))
+        out = EXPORTS / key
+        out.mkdir(parents=True, exist_ok=True)
+        for name, fn in RENDER.items():
+            src = OUT / key / fn
+            if not src.exists():
+                continue
+            wav = out / f"{name}_synth.wav"
+            render(score, read_hits(src), wav)
+            ffmpeg("-i", str(wav), "-c:a", "libmp3lame", "-b:a", "192k", str(out / f"{name}_synth.mp3"))
+            ffmpeg("-i", str(song.drum_stem), "-i", str(wav), "-filter_complex",
+                   "[0:a]aformat=channel_layouts=stereo,pan=mono|c0=0.5*c0+0.5*c1[l];"
+                   "[1:a]aformat=channel_layouts=stereo,pan=mono|c0=0.5*c0+0.5*c1[r];"
+                   "[l][r]join=inputs=2:channel_layout=stereo[out]",
+                   "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "192k", str(out / f"{name}_LR_stem-vs-synth.mp3"))
+            wav.unlink()
+            print(key, name)
+
+
+if __name__ == "__main__":
+    main()

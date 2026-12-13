@@ -3,3 +3,4 @@ exports/
 vendor/
 .venv-adtstr/
 hf_cache/
+reference_tabs/

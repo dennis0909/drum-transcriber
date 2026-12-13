@@ -26,13 +26,17 @@ GM_MAP = {
 INPUTS = {
     "xiangyang-sen": {"stem": ROOT / "data/benchmarks/xiangyang-sen/stems/drums.wav", "mix": ROOT / "data/benchmarks/xiangyang-sen/source.mp3"},
     "link-song": {"stem": ROOT / "data/benchmarks/link-song/stems/drums.wav", "mix": ROOT / "data/benchmarks/link-song/source.mp3"},
+    "link-song-b6bbf3": {"stem": ROOT / "data/benchmarks/link-song-b6bbf3/stems/drums.wav", "mix": ROOT / "data/benchmarks/link-song-b6bbf3/source.mp3"},
 }
 
 tr = ADTTranscriber.from_pretrained(str(HERE / "vendor" / "adt-str-weights"), variant="setting-tau-0.8")
 print("device", tr.device)
-meta = {}
+meta_path = HERE / "out" / "adtstr_meta.json"
+meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
 for song, inputs in INPUTS.items():
     for kind, path in inputs.items():
+        if (HERE / "out" / song / f"hits_D_adtstr_{kind}.csv").exists():
+            continue
         out = HERE / "out" / song / f"adtstr_{kind}"
         out.mkdir(parents=True, exist_ok=True)
         t0 = time.time()
@@ -54,4 +58,4 @@ for song, inputs in INPUTS.items():
                 w.writerow([f"{t:.4f}", c, a, v, f"{p:.3f}"])
         meta[f"{song}/{kind}"] = {"seconds": round(secs, 1), "notes": len(notes), "mapped": len(rows), "unmapped_pitches": unmapped}
         print(song, kind, meta[f"{song}/{kind}"])
-(HERE / "out" / "adtstr_meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+meta_path.write_text(json.dumps(meta, indent=1), encoding="utf-8")

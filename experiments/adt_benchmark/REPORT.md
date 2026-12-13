@@ -1,18 +1,31 @@
-# 鼓採譜 pipeline 實測比較：ADTOF 直跑 vs 現有 fusion vs ADT_STR
+# 鼓採譜 pipeline 實測比較：現有 fusion vs ADTOF 直跑 vs ADT_STR（以人工譜評分）
 
-產生日期：2026-12-12。實驗程式：`experiments/adt_benchmark/`（`run_modes.py`、`run_adtstr.py`、`analyze.py`、`sample_sheets.py`、`render_ab.py`、`make_report.py`）。
-本報告所有表格由 `make_report.py` 從 `out/results.json`、`out/modes_meta.json`、`out/adtstr_meta.json`、`out/<歌>/sample_A_only_vs_B.csv` 直接產生；hit list 在 `out/<歌>/hits_*.csv`（欄位 time_sec, class5, articulation13, velocity, confidence）。
-沒有人工標註的 ground truth，因此除了 `R`（見下）以外都是 **agreement 分析，不是 F1**。標「推測」的是我的判斷。
+更新：2026-12-13。實驗程式在 `experiments/adt_benchmark/`（分支 `exp/adt-benchmark`），不改 pipeline 預設行為。
+- 主體（第 2–4 節）：以 Songsterr 人工鼓譜評分 hue《爛情歌》與 Slash《Nothing to Say》，算的是**真正的 P/R/F**（±50ms）。
+- 附錄 A：12/12 用「ADTOF 跑原始鼓軌」當銀標的《向陽 x 森》分析。
+- 數字來源：表格由 `make_report.py` 從 `out/ref_results.json`、`out/reference_alignment.json`、`out/fusion_only_false_visual.json` 等結果檔產生。
+- 參考檔：`reference_tabs/`，僅供個人非商業使用，不進 git、不散佈。
 
 ## 0. 摘要
 
-- **ADTOF 吃的不是混音，是 Demucs 鼓軌**（若有掛原始鼓軌則是原始鼓軌）；門檻也不是官方值。你給的現況描述在這兩點與程式不符。
-- **大鼓、小鼓：** fusion 沒有降低 precision。對銀標 R，A 0.95/0.94 vs B 0.96/0.94；A 比 B 多出來的大鼓/小鼓/桶鼓，抽樣目視幾乎都是真的（xiangyang 7/7、link-song 12/15，另 3 不確定）。
-- **最大的誤差在 hi-hat 和鈸，原因有兩種：**
-  - ADTOF 直接跑混音時，會把大量 hat 判成鈸（xiangyang 有 233 顆 R 的 hat 被 B 標成鈸），所以 B 的 hat/cymbal F1 很差。
-  - fusion 在開鈸持續響的段落會多出假 hat（xiangyang 抽 13 顆 A 獨有的 hat/鈸，目視 9 顆看不到起音，推測為假）。
-- **hat 和鈸合併成一類看「有沒有抓到」時，三種做法幾乎一樣：** 對 R 的 F1 是 A 0.76、B 0.76、C 0.77。差別在分類，不在偵測。
-- **ADT_STR τ0.8 不值得整合：** 在這兩首歌的 Demucs 鼓軌上，小鼓漏掉約六成（對 R 召回 0.37），幾乎不輸出鈸，也比 ADTOF 慢約 8–35 倍。MuScriptor 因為權重需要 HuggingFace 登入申請，本機沒有登入，所以跳過。
+- **兩首歌結論不同：**
+  - hue：fusion（A）和 ADTOF 直跑混音（B）幾乎一樣，macro-F1 0.775 vs 0.778；fusion 精確率較高（0.82 vs 0.78）。
+  - Slash：B 明顯較好，0.771 vs 0.675；fusion 精確率也較低（0.77 vs 0.83）。
+- **最大的落差來自 ADTOF 吃什麼，不是 fusion 規則：**
+  - Slash 上 ADTOF 跑 Demucs 鼓軌（C）只有 0.624，跑混音（B）是 0.771。
+  - fusion 在自己的輸入上其實有改善（Cp 0.633 → A 0.675）。
+- **fusion 比 B 多出來的音，只有約四成在參考譜裡**（hue 51/129、Slash 184/492），**錯法兩首不同：**
+  - 有效的部分：fusion 刪掉的音大多本來就是錯的；大鼓（Slash 召回 0.92 vs B 0.84）和奏法標籤有用。
+  - hue：抽樣 20 個「fusion 獨有、參考譜沒有」的音，17 個頻譜上沒有起音（鬼音、安靜段的 hat、桶鼓餘音）。
+  - Slash：15 個是類別標錯（Crash 寫成開鈸、小鼓被改道成桶鼓），真正的假音只有 1 個。
+- **奏法：**
+  - hi-hat 開/閉在兩首分別對 341/390、291/344；錯的幾乎都是閉鈸被寫成開鈸。
+  - Ride vs Crash 對 105/105、93/126（Slash 的錯多半是「第二片 Crash」被記成 CR）。
+  - 桶鼓高低只對約一半。
+  - 參考譜沒有鬼音或重音記號，所以 SG/SR 無法評估。
+- **混合版 H**（大鼓用 fusion、其餘用 B）：hue 0.780、Slash 0.781，兩首都是最高。
+- **建議：** 改成 ADTOF 跑混音決定「哪一類鼓」，fusion 只負責大鼓時間和奏法標籤。但要先處理 B 在《向陽 x 森》上把 hat 判成鈸的問題（附錄 A）。細節見第 3 節。
+- **ADT_STR：** 兩首都明顯較差（hue 0.519、Slash 0.466）。MuScriptor 沒有測（權重要申請）。
 
 ## 1. Pipeline 現況（以程式碼為準）
 
@@ -40,7 +53,263 @@
   - 之後再過「其實是 HH 的 Crash」（`:2052`）和「Crash 延音中的再敲擊」（`:2054`，只在原始鼓軌模式）。
 - **量化：** 量化到 16 分音符；某拍有 3 個以上清楚的時間點時改三連音或六連音，快速同鼓連打改 32 分音符（`:924`–`:983`）。
 
-## 2. 方法
+## 2. 人工參考譜評分（hue《爛情歌》、Slash《Nothing to Say》）
+
+### 2.1 參考檔與對齊
+
+| | hue《爛情歌》 | Slash《Nothing to Say》 |
+|---|---|---|
+| 參考檔 | Songsterr s736916，rev 2026-11-09，MIDI 第 0 軌（另有 .gp） | Songsterr s1471116（Right version），rev 2025-05-14，MIDI 第 3 軌（另有 .gp） |
+| 鼓音數 / 小節 | 1983 / 149（第 5 小節起） | 2164 / 211 |
+| 譜長 vs 我們的音訊 | 349.51s vs 358.29s（MV 有片頭片尾） | 323.1s vs 328.57s |
+| 對齊 | 時間 × 1.0 + 0.325s；每 10 秒局部修正 -6.0～0.0ms | 時間 × 0.9996 + 3.59s；局部修正 -52.0～22.0ms |
+| 驗證：±25ms 內有分軌起音（對照組：平移 100ms） | 大鼓 56%（3%）、小鼓 86%（1%） | 大鼓 60%（12%）、小鼓 88%（9%） |
+| GH chart | 不存在 | 沒有放進資料夾（`reference_tabs/` 和 `~/Downloads` 都找不到），未使用 |
+
+**對齊方法**（`reference.py`）：
+- 用 DrumSep 大鼓、小鼓分軌的 2ms RMS 起音對時，沒有用任何採譜模型的輸出，也沒有用 `librosa.onset_strength`。
+- 第一版對齊用三個頻帶的起音曲線，結果錯了（被 hi-hat 帶偏，F1 全部只有 0.1–0.3），已經捨棄。
+- 二次確認：所有變體對參考譜的命中數，都在平移 0ms 附近最高（`ref_results.json` → `alignment_check`）。
+- 評分範圍只限參考譜有鼓的區間（hue [9.35, 345.33]、Slash [3.29, 312.42] 秒）。
+
+### 2.2 逐類 P/R/F（±50ms，最近的先配，一對一）
+
+**hue《爛情歌》**（參考譜：kick 590、snare 372、tom 230、hat 648、cymbal 143）
+
+| 變體 | 全部 P | 全部 R | macro-F1 (5類) | macro-F1 (hat+鈸合併) | kick P/R/F | snare P/R/F | tom P/R/F | hat P/R/F | cymbal P/R/F |
+|---|---:|---:|---:|---:|---|---|---|---|---|
+| A fusion（現有，量化前時間） | 0.82 | 0.80 | **0.775** | 0.859 | 0.99/0.98/0.98 | 0.84/0.89/0.86 | 0.82/0.78/0.80 | 0.82/0.60/0.69 | 0.42/0.73/0.53 |
+| A fusion（量化後，app 實際播放） | 0.82 | 0.80 | **0.775** | 0.857 | 0.99/0.98/0.99 | 0.83/0.88/0.86 | 0.82/0.78/0.80 | 0.82/0.60/0.69 | 0.42/0.74/0.54 |
+| B ADTOF×混音 | 0.78 | 0.84 | **0.778** | 0.872 | 0.99/0.96/0.98 | 0.84/0.87/0.86 | 0.78/0.83/0.81 | 0.80/0.70/0.75 | 0.34/0.92/0.50 |
+| C ADTOF×Demucs 鼓軌（官方門檻） | 0.78 | 0.81 | **0.765** | 0.859 | 0.99/0.98/0.98 | 0.82/0.88/0.85 | 0.79/0.81/0.80 | 0.83/0.61/0.71 | 0.33/0.88/0.48 |
+| Cp ADTOF×鼓軌（專案門檻，fusion 的輸入） | 0.77 | 0.82 | **0.760** | 0.857 | 0.99/0.98/0.98 | 0.82/0.88/0.85 | 0.76/0.83/0.80 | 0.82/0.62/0.71 | 0.31/0.89/0.46 |
+| H 混合：fusion 的大鼓＋B 的其餘類別 | 0.78 | 0.85 | **0.780** | 0.873 | 0.99/0.98/0.98 | 0.84/0.87/0.86 | 0.78/0.83/0.81 | 0.80/0.70/0.75 | 0.34/0.92/0.50 |
+| D ADT_STR τ0.8×鼓軌 | 0.62 | 0.68 | **0.519** | 0.667 | 0.81/0.97/0.89 | 0.80/0.87/0.83 | 0.29/0.50/0.37 | 0.51/0.51/0.51 | 0.00/0.00/0.00 |
+| D' ADT_STR τ0.8×混音 | 0.41 | 0.56 | **0.421** | 0.519 | 0.77/0.82/0.80 | 0.48/0.63/0.54 | 0.09/0.35/0.14 | 0.57/0.44/0.50 | 0.13/0.13/0.13 |
+
+**Slash《Nothing to Say》**（參考譜：kick 743、snare 500、tom 97、hat 479、cymbal 345）
+
+| 變體 | 全部 P | 全部 R | macro-F1 (5類) | macro-F1 (hat+鈸合併) | kick P/R/F | snare P/R/F | tom P/R/F | hat P/R/F | cymbal P/R/F |
+|---|---:|---:|---:|---:|---|---|---|---|---|
+| A fusion（現有，量化前時間） | 0.77 | 0.74 | **0.675** | 0.763 | 0.85/0.92/0.89 | 0.96/0.77/0.85 | 0.36/0.61/0.46 | 0.62/0.72/0.67 | 0.86/0.36/0.51 |
+| A fusion（量化後，app 實際播放） | 0.77 | 0.73 | **0.671** | 0.760 | 0.85/0.92/0.88 | 0.96/0.77/0.86 | 0.36/0.60/0.45 | 0.62/0.71/0.66 | 0.85/0.36/0.51 |
+| B ADTOF×混音 | 0.83 | 0.79 | **0.771** | 0.797 | 0.83/0.84/0.83 | 0.96/0.86/0.91 | 0.62/0.59/0.60 | 0.83/0.65/0.73 | 0.73/0.84/0.78 |
+| C ADTOF×Demucs 鼓軌（官方門檻） | 0.75 | 0.69 | **0.624** | 0.701 | 0.86/0.92/0.89 | 0.99/0.70/0.82 | 0.24/0.56/0.34 | 0.59/0.58/0.59 | 0.87/0.34/0.49 |
+| Cp ADTOF×鼓軌（專案門檻，fusion 的輸入） | 0.73 | 0.70 | **0.633** | 0.700 | 0.86/0.92/0.89 | 0.99/0.71/0.83 | 0.20/0.60/0.30 | 0.59/0.60/0.60 | 0.85/0.41/0.55 |
+| H 混合：fusion 的大鼓＋B 的其餘類別 | 0.84 | 0.82 | **0.781** | 0.810 | 0.85/0.92/0.89 | 0.96/0.86/0.91 | 0.62/0.59/0.60 | 0.83/0.65/0.73 | 0.73/0.84/0.78 |
+| D ADT_STR τ0.8×鼓軌 | 0.59 | 0.62 | **0.466** | 0.613 | 0.81/0.91/0.86 | 0.96/0.80/0.87 | 0.12/0.46/0.18 | 0.34/0.44/0.39 | 0.42/0.01/0.03 |
+| D' ADT_STR τ0.8×混音 | 0.35 | 0.42 | **0.353** | 0.417 | 0.72/0.54/0.61 | 0.57/0.36/0.44 | 0.03/0.26/0.06 | 0.36/0.48/0.41 | 0.23/0.25/0.23 |
+
+容許度改成 ±30ms 時排名不變（`scores_tol30`）。
+
+### 2.3 fusion 有沒有多加假音？（全部清點，不是抽樣）
+
+**hue《爛情歌》**
+
+| 類別 | A 有、B 沒有 | 其中參考譜有 | B 有、A 沒有 | 其中參考譜有 | A 有、Cp 沒有（fusion 加的） | 其中參考譜有 | Cp 有、A 沒有（fusion 刪的） | 其中參考譜有 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| kick | 13 | 11 | 1 | 1 | 5 | 3 | 0 | 0 |
+| snare | 38 | 13 | 30 | 8 | 4 | 3 | 7 | 1 |
+| tom | 24 | 8 | 50 | 20 | 4 | 2 | 37 | 15 |
+| hat | 43 | 16 | 135 | 83 | 39 | 16 | 47 | 27 |
+| cymbal | 11 | 3 | 146 | 30 | 4 | 1 | 157 | 23 |
+| **合計** | **129** | **51** | **362** | **142** | **56** | **25** | **248** | **66** |
+
+**Slash《Nothing to Say》**
+
+| 類別 | A 有、B 沒有 | 其中參考譜有 | B 有、A 沒有 | 其中參考譜有 | A 有、Cp 沒有（fusion 加的） | 其中參考譜有 | Cp 有、A 沒有（fusion 刪的） | 其中參考譜有 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| kick | 88 | 76 | 40 | 17 | 14 | 7 | 11 | 6 |
+| snare | 27 | 16 | 73 | 60 | 42 | 30 | 3 | 2 |
+| tom | 95 | 13 | 25 | 11 | 14 | 7 | 136 | 7 |
+| hat | 246 | 56 | 62 | 20 | 132 | 58 | 71 | 4 |
+| cymbal | 36 | 23 | 283 | 185 | 44 | 32 | 61 | 45 |
+| **合計** | **492** | **184** | **483** | **293** | **246** | **134** | **282** | **64** |
+
+**讀法：**
+- **A 對 B：**
+  - hue：fusion 獨有的音有 51/129 個在參考譜裡；B 獨有的是 142/362 個。比例差不多。
+  - Slash：fusion 獨有的只有 184/492 對；B 獨有的有 293/483 對，B 明顯較好。
+- **fusion 相對它自己的輸入（Cp）：**
+  - 加上去的音：約一半是真的（hue 25/56，Slash 134/246）。
+  - 刪掉的音：大多本來就是錯的，刪掉的裡面真的只有 hue 66/248、Slash 64/282。
+  - 所以 fusion 的「刪」有用，「加」的品質普通。
+
+### 2.4 抽樣：fusion 獨有、參考譜也沒有的音，到底是什麼？
+
+- **抽樣方式：** 每首從「A 有、B 沒有、參考譜同類也沒有」的音裡隨機抽 20 個（seed 7）。
+- **判斷方式：** 畫出 Demucs 鼓軌 ±250ms 的頻譜，標上參考譜的音（綠色＝同類、灰色＝其他類），由我目視判斷（推測）。
+- **頻譜圖：** `out/<歌>/fusion_only_false_sheet.png`。
+- **結果：**
+  - hue：{'wrong_class': 3, 'false': 17}
+  - Slash：{'wrong_class': 15, 'tab_missing': 2, 'uncertain': 2, 'false': 1}
+- **`wrong_class` 的意思：** 那個時間點確實有鼓，參考譜也有，只是類別不同，例如 fusion 寫開鈸、譜上是 Crash。
+
+**hue《爛情歌》**
+
+| # | 秒 | 類別 | 判定 | 說明 |
+|---:|---:|---|---|---|
+| 1 | 82.744 | kick | wrong_class | tab: tom; no clear kick onset |
+| 2 | 126.841 | hat | false | quiet passage, no onset |
+| 3 | 132.409 | hat | false | hat wash, no onset |
+| 4 | 133.856 | hat | false | no onset |
+| 5 | 161.532 | cymbal | false? | kick at marker per tab; ride not visible |
+| 6 | 164.454 | snare | false | ghost from bleed, no onset |
+| 7 | 166.19 | cymbal | false? | kick at marker per tab; ride doubtful |
+| 8 | 169.116 | snare | false | ghost, no onset |
+| 9 | 205.424 | snare | false | ghost, no onset |
+| 10 | 222.061 | hat | false | no onset |
+| 11 | 222.645 | hat | false | no onset |
+| 12 | 244.214 | tom | false | tom ringing, no new attack |
+| 13 | 244.708 | tom | false | tom ringing |
+| 14 | 246.902 | tom | false | no onset |
+| 15 | 277.514 | snare | false | ghost, no onset |
+| 16 | 277.743 | snare | false | ghost, no onset |
+| 17 | 278.329 | hat | false | kick only per tab, no hat onset |
+| 18 | 293.62 | cymbal | wrong_class | tab: hat+kick; written as ride |
+| 19 | 331.844 | cymbal | false | no onset |
+| 20 | 341.088 | hat | wrong_class | tab: crash+kick; written as HO |
+
+**Slash《Nothing to Say》**
+
+| # | 秒 | 類別 | 判定 | 說明 |
+|---:|---:|---|---|---|
+| 1 | 13.159 | snare | wrong_class | tab: crash+kick at drum entry; written as snare |
+| 2 | 87.658 | tom | wrong_class | tab: snare; rerouted to tom |
+| 3 | 97.978 | hat | wrong_class | tab: crash+kick; written as HO |
+| 4 | 99.033 | hat | wrong_class | tab: crash+snare; written as HO |
+| 5 | 102.2 | hat | wrong_class | tab: crash+kick; written as HO |
+| 6 | 108.928 | hat | wrong_class | tab: crash+snare; written as HO |
+| 7 | 114.225 | tom | wrong_class | tab: snare; rerouted to tom |
+| 8 | 130.798 | tom | wrong_class | tab: hat+snare; written as tom |
+| 9 | 171.311 | hat | tab_missing? | onset ~+20 ms, tab has nothing |
+| 10 | 177.735 | hat | wrong_class | tab: crash+kick; written as HO |
+| 11 | 200.84 | tom | wrong_class | tab: snare; rerouted to tom |
+| 12 | 223.425 | hat | uncertain | tab: kick+snare; hat not visible |
+| 13 | 229.259 | hat | wrong_class | tab: crash+kick; written as HO |
+| 14 | 240.879 | hat | wrong_class | tab: crash+snare; written as HO |
+| 15 | 241.248 | hat | wrong_class | tab: crash+snare; written as HO |
+| 16 | 272.621 | hat | wrong_class | tab: crash+snare; written as HO |
+| 17 | 278.291 | hat | wrong_class | tab: crash+snare; written as HO |
+| 18 | 279.237 | kick | tab_missing? | kick-stem burst at marker; tab: crash+snare |
+| 19 | 302.352 | cymbal | false | ride decay, no onset |
+| 20 | 307.026 | hat | uncertain | onset -50 ms is the tab kick |
+
+### 2.5 奏法（A 和參考譜都抓到的同一下）
+
+**hi-hat 開/閉：**
+- hue：{'HH->HH': 167, 'HO->HO': 174, 'HH->HO': 47, 'HO->HH': 2}
+- Slash：{'HH->HH': 46, 'HO->HO': 245, 'HH->HO': 52, 'HO->HH': 1}
+
+**鈸（Ride/Crash）：**
+- hue：{'RD->RD': 28, 'CR->CR': 77}
+- Slash：{'CR->CR': 67, 'CR2->CR': 26, 'RD->RD': 26, 'CR->RD': 5, 'CR2->RD': 2}
+
+**桶鼓：**
+- hue：{'FT->T2': 68, 'FT->FT': 89, 'T2->T1': 19, 'T2->FT': 3, 'FT->T1': 1}
+- Slash：{'FT->T2': 15, 'T2->T2': 13, 'FT->FT': 15, 'T2->T1': 6, 'T1->T2': 1, 'T2->FT': 5, 'FT->T1': 2, 'T1->T1': 2}
+
+**hat 和鈸的大類混淆：**
+- A：hue {'ref hat -> A hat': 390, 'ref hat -> A cymbal': 96, 'ref cymbal -> A hat': 5, 'ref cymbal -> A cymbal': 105}；Slash {'ref hat -> A hat': 344, 'ref hat -> A cymbal': 9, 'ref cymbal -> A hat': 176, 'ref cymbal -> A cymbal': 126}
+- B：hue {'ref hat -> B hat': 456, 'ref hat -> B cymbal': 150, 'ref cymbal -> B hat': 11, 'ref cymbal -> B cymbal': 132}；Slash {'ref hat -> B hat': 309, 'ref hat -> B cymbal': 76, 'ref cymbal -> B hat': 50, 'ref cymbal -> B cymbal': 289}
+
+觀察：
+- **Slash 的鈸被大量寫成 hat：** 參考譜的鈸有 176 次被 A 寫成 hat，B 只有 50 次。這是 Slash 上 fusion 鈸召回只有 0.36 的主因。
+- **hue 反過來：** 參考譜的 hat 被寫成鈸，A 96 次、B 150 次。這也是 hue 每種變體鈸精確率都只有 0.33–0.42 的原因。也有一部分可能是社群譜把 Crash 記成 hat，或簡化了。
+- **一旦大類對了，細分奏法大致可信：**
+  - 開/閉 hat 正確率 85–87%，錯的幾乎都是閉鈸寫成開鈸。
+  - Ride/Crash 74–100%。
+  - 桶鼓高低只有約一半對，參考譜和我們的桶鼓編號方式也不一定一致。
+
+### 2.6 量化與門檻
+
+- **量化影響：** 量化前後的 macro-F1 只差 +0.000（hue）、+0.004（Slash），影響很小。這兩首的參考譜沒有快於 32 分音符的裝飾音。
+- **門檻掃描**（ADTOF activation 每 0.02 一格，對參考譜）：
+
+**hue《爛情歌》**
+
+| 來源 | 類別 | 官方門檻 P/R/F (n) | 最佳門檻 | 最佳 P/R/F (n) |
+|---|---|---|---:|---|
+| B_mix | kick | 0.99/0.96/0.98 (574) | 0.10 | 0.99/0.97/0.98 (581) |
+| B_mix | snare | 0.84/0.87/0.86 (386) | 0.26 | 0.85/0.87/0.86 (381) |
+| B_mix | tom | 0.78/0.83/0.81 (245) | 0.36 | 0.84/0.81/0.83 (223) |
+| B_mix | hat | 0.80/0.70/0.75 (569) | 0.18 | 0.78/0.73/0.75 (604) |
+| B_mix | cymbal | 0.34/0.92/0.50 (386) | 0.58 | 0.45/0.71/0.55 (229) |
+| C_stem | kick | 0.99/0.98/0.98 (581) | 0.08 | 0.99/0.98/0.99 (587) |
+| C_stem | snare | 0.82/0.88/0.85 (397) | 0.34 | 0.87/0.87/0.87 (371) |
+| C_stem | tom | 0.79/0.81/0.80 (235) | 0.36 | 0.84/0.81/0.82 (222) |
+| C_stem | hat | 0.83/0.61/0.71 (478) | 0.16 | 0.80/0.65/0.72 (527) |
+| C_stem | cymbal | 0.33/0.88/0.48 (380) | 0.52 | 0.39/0.77/0.52 (279) |
+
+**Slash《Nothing to Say》**
+
+| 來源 | 類別 | 官方門檻 P/R/F (n) | 最佳門檻 | 最佳 P/R/F (n) |
+|---|---|---|---:|---|
+| B_mix | kick | 0.83/0.84/0.83 (751) | 0.06 | 0.79/0.93/0.85 (875) |
+| B_mix | snare | 0.96/0.86/0.91 (446) | 0.14 | 0.94/0.89/0.92 (476) |
+| B_mix | tom | 0.62/0.59/0.60 (92) | 0.26 | 0.56/0.69/0.62 (120) |
+| B_mix | hat | 0.83/0.65/0.73 (370) | 0.08 | 0.73/0.82/0.78 (538) |
+| B_mix | cymbal | 0.73/0.84/0.78 (394) | 0.32 | 0.75/0.82/0.79 (378) |
+| C_stem | kick | 0.86/0.92/0.89 (796) | 0.14 | 0.85/0.94/0.89 (819) |
+| C_stem | snare | 0.99/0.70/0.82 (353) | 0.08 | 0.95/0.80/0.87 (424) |
+| C_stem | tom | 0.24/0.56/0.34 (224) | 0.46 | 0.45/0.30/0.36 (64) |
+| C_stem | hat | 0.59/0.58/0.59 (475) | 0.14 | 0.53/0.69/0.60 (624) |
+| C_stem | cymbal | 0.87/0.34/0.49 (137) | 0.08 | 0.63/0.66/0.65 (362) |
+
+**門檻結論：**
+- 大鼓、小鼓、桶鼓的官方門檻已經接近最佳。
+- 鈸的最佳門檻兩首方向相反（hue 鼓軌要 0.52，Slash 鼓軌要 0.08），**不能設成一個全域值**。
+- Slash 混音上的 hat 降到 0.08 有 +5pp，但 hue 上沒有效果。
+- 結論：門檻不是主要的槓桿。
+
+## 3. 結論與建議
+
+1. **fusion 是幫忙還是幫倒忙？**
+   - hue：持平。fusion 刪掉 B 的假鈸，精確率較高；但多了鬼音、hat、桶鼓餘音這類假音，漏抓也較多。
+   - Slash：幫倒忙，約 −10 分 macro-F1。主因有三：
+     - ADTOF 吃的是 Demucs 鼓軌，而不是混音。
+     - Crash 被寫成開鈸。
+     - 小鼓被改道成桶鼓的規則誤判（Slash 桶鼓精確率 0.36）。
+   - fusion 真正有貢獻的地方：大鼓（Slash 召回 +8pp）、刪掉 ADTOF 的錯誤、奏法細分。
+2. **改成「ADTOF 跑混音為主、fusion 只負責奏法」的預期：**
+   - 用混合版 H 粗估：hue 0.775→0.780，Slash 0.675→0.781。
+   - 但附錄 A 的《向陽 x 森》顯示，ADTOF 跑混音會把大量 hat 判成鈸。所以 hat 和鈸的分界應該交給 fusion 的分軌特徵，ADTOF 只決定「這裡有沒有金屬類的音」。hat＋鈸合併後的偵測 F1，B 和 A 的差距在 0.01 以內或更好（《向陽 x 森》銀標 0.76 vs 0.755）：hue 0.84 vs 0.79、Slash 0.85 vs 0.86。
+   - 這是推測，要實作後在三首上重新驗證。
+3. **門檻：** 不建議改全域值（見 2.6）。
+4. **ADT_STR / MuScriptor：** 不整合。ADT_STR 在兩首人工譜上都明顯落後，而且慢約 8–35 倍。
+
+**下一步（依效益排序）：**
+1. 在實驗分支做「ADTOF 跑混音偵測、fusion 分奏法」的版本，用這三首（兩首人工譜＋《向陽 x 森》銀標）評分。
+2. 修 Crash→開鈸的判定：Slash 上參考譜的鈸有 176 次被寫成 hat。
+3. 收緊「小鼓改道成桶鼓」規則：Slash 上 fusion 獨有的桶鼓 95 顆，只有 13 顆是真的。
+4. 鬼音和安靜段 hat 的門檻：hue 抽樣的假音主要就是這兩種。
+5. 補更多人工譜（Scorpions、Ozzy 等），兩首歌的結論還不夠穩。
+
+## 4. 試聽檔（`exports/benchmark/<歌>/vs_reference/`）
+
+- 每首都有以下檔案，全部用 app 同一套鼓組合成：
+  - `REF_songsterr_over_mix.mp3`：社群譜合成的鼓疊在原曲上，用來確認對齊。
+  - `<變體>_over_mix.mp3`：各變體的合成鼓疊在原曲上（原曲 −6dB）。
+  - `LR_REF-left_vs_<變體>-right.mp3`：左聲道是社群譜、右聲道是該變體。
+- 變體：A_fusion_grid、B_adtof_mix、C_adtof_stem、D_adtstr_stem、H_hybrid。
+- 社群譜沒有鬼音和重音，所以它的合成鼓聽起來會比較平。
+
+---
+
+# 附錄 A：《向陽 x 森》銀標與 agreement 分析（2026-12-12）
+
+### A.0 當時的摘要
+
+- **ADTOF 吃的不是混音，是 Demucs 鼓軌**（若有掛原始鼓軌則是原始鼓軌）；門檻也不是官方值。你給的現況描述在這兩點與程式不符。
+- **大鼓、小鼓：** fusion 沒有降低 precision。對銀標 R，A 0.95/0.94 vs B 0.96/0.94；A 比 B 多出來的大鼓/小鼓/桶鼓，抽樣目視幾乎都是真的（xiangyang 7/7、link-song 12/15，另 3 不確定）。
+- **最大的誤差在 hi-hat 和鈸，原因有兩種：**
+  - ADTOF 直接跑混音時，會把大量 hat 判成鈸（xiangyang 有 233 顆 R 的 hat 被 B 標成鈸），所以 B 的 hat/cymbal F1 很差。
+  - fusion 在開鈸持續響的段落會多出假 hat（xiangyang 抽 13 顆 A 獨有的 hat/鈸，目視 9 顆看不到起音，推測為假）。
+- **hat 和鈸合併成一類看「有沒有抓到」時，三種做法幾乎一樣：** 對 R 的 F1 是 A 0.76、B 0.76、C 0.77。差別在分類，不在偵測。
+- **ADT_STR τ0.8 不值得整合：** 在這兩首歌的 Demucs 鼓軌上，小鼓漏掉約六成（對 R 召回 0.37），幾乎不輸出鈸，也比 ADTOF 慢約 8–35 倍。MuScriptor 因為權重需要 HuggingFace 登入申請，本機沒有登入，所以跳過。
+
+
+### A.2. 方法
 
 | 模式 | 內容 | 產出 |
 |---|---|---|
@@ -65,9 +334,9 @@
   - MuScriptor 權重：CC BY-NC，需申請，未下載。
   - 第三方程式與權重放在 `vendor/`，不進 git。
 
-## 3. 結果
+### A.3. 結果
 
-### 3.1 各模式 hit 數（有鼓的小節內）
+#### 3.1 各模式 hit 數（有鼓的小節內）
 
 **xiangyang-sen**（`out/results.json` → `xiangyang-sen.counts`）
 
@@ -94,11 +363,11 @@
 | D' ADT_STR τ0.8×混音 | 545 | 308 | 771 | 623 | 355 | 2602 |
 
 執行時間：
-- ADTOF 跑整首混音約 4.5s / 4.2s（CPU）。
+- ADTOF 跑整首混音約 nans / nans（CPU）。
 - ADT_STR 鼓軌 36.9s / 70.7s，混音 90.7s / 147.2s（MPS，`out/adtstr_meta.json`）。
 - ADT_STR 另輸出鈴鼓（54）與響板（58），未列入：xiangyang 鼓軌 {'54': 115, '58': 1}，link-song 鼓軌 {'58': 15, '54': 150}。
 
-### 3.2 逐類 agreement（±50ms；格式：共同 / 左方獨有 / 右方獨有）
+#### 3.2 逐類 agreement（±50ms；格式：共同 / 左方獨有 / 右方獨有）
 
 **xiangyang-sen**
 
@@ -132,7 +401,7 @@
 - 桶鼓：link-song 刪掉 139 顆 ADTOF 桶鼓。
 - hat：link-song 補了 132 顆。
 
-### 3.3 對銀標 R 的 P/R/F（只有 xiangyang；有偏差，見第 2 節）
+#### 3.3 對銀標 R 的 P/R/F（只有 xiangyang；有偏差，見第 2 節）
 
 | 模式 | kick | snare | tom | hat | cymbal | hat+cymbal | macro-F1(5類) |
 |---|---|---|---|---|---|---|---:|
@@ -146,7 +415,7 @@
 
 對弱參考 D（ADT_STR 鼓軌）的結果放在 `results.json` → `vs_ref.D_stem`。D 的小鼓召回只有 0.37、幾乎沒有鈸，不適合當主要依據，所以不列表。
 
-### 3.4 A 獨有 hit 抽樣檢查（相對 B，hat 與鈸合併成一類）
+#### 3.4 A 獨有 hit 抽樣檢查（相對 B，hat 與鈸合併成一類）
 
 - **抽樣方式：** 依類別比例分層，隨機抽 20 個（seed 1234）。xiangyang 母體 141（{'kick': 20, 'snare': 12, 'tom': 7, 'metal': 102}），link-song 母體 279（{'kick': 90, 'snare': 27, 'tom': 95, 'metal': 67}）。
 - **自動判定：**
@@ -212,7 +481,7 @@
 | 19 | 201 | 279.947 | tom/T1 | 0.03 | 0.53 | – | 18.5 (28.1/41.7) | false | real? line at marker |
 | 20 | 232 | 319.173 | kick/BD | 0.01 | 0.65 | – | 54.9 (21.8/31.4) | real | real kick burst |
 
-### 3.5 奏法擴展（A 模式）
+#### 3.5 奏法擴展（A 模式）
 
 **xiangyang 各段落**
 
@@ -251,7 +520,7 @@
   - 推測：A 的開鈸判定偏多，特別是 link-song 這種金屬歌，閉鈸才是常態。但 ADT_STR 本身在這些鼓軌上也不可靠，**需要人耳確認**。
 - **SG / SR：** xiangyang 的 SR 集中在 B 段（19 顆），SG 很少；無法驗證。
 
-### 3.6 量化的影響（A：fusion 對齊後的時間 vs 量化後的時間）
+#### 3.6 量化的影響（A：fusion 對齊後的時間 vs 量化後的時間）
 
 | 歌 | 事件數 | 偏移絕對值 p50 / p90 (ms) | 超過 25ms | 超過半個 32 分音符 | 三連音/32分拍數 | 比 0.7×32 分音符還近的同類音對（會被量化吃掉）|
 |---|---:|---|---:|---:|---|---|
@@ -262,7 +531,7 @@
 - 但原始鼓軌上有 55 組「比 32 分音符還近」的同鼓音對（裝飾音或 flam），A 只留下 3 組。這些都被合併成一顆。ADTOF 在混音或鼓軌上本來就抓不出這種音對（B 1、C 3），所以這是記譜上的取捨，不是 fusion 的錯誤。
 - link-song 沒有三連音。xiangyang 有 2 拍三連音、24 拍 32 分音符。
 
-### 3.7 門檻掃描（ADTOF activation，每 0.02 一格；`results.json` → `sweep`）
+#### 3.7 門檻掃描（ADTOF activation，每 0.02 一格；`results.json` → `sweep`）
 
 **xiangyang**（參考 R）
 
@@ -294,7 +563,7 @@
 | C_stem | hat | D_stem | 0.54/0.41/0.47 (475) | 0.12 | 0.51/0.55/0.53 (659) |
 | C_stem | cymbal | D_stem | 0.01/0.08/0.01 (137) | 0.58 | 0.03/0.08/0.04 (38) |
 
-## 4. A/B 試聽檔
+### A.4. A/B 試聽檔
 
 - **位置：** `experiments/adt_benchmark/exports/benchmark/<歌>/`。
 - **檔案：** 每種模式兩個檔：
@@ -308,7 +577,7 @@
   - xiangyang：`B_adtof_mix_LR` vs `A_fusion_grid_LR`，聽 hat 被當成鈸的差別；`R_adtof_drumtrack_synth` 是最接近真實的參考。
   - link-song：`C_adtof_stem_LR` vs `A_fusion_grid_LR`，聽桶鼓和 hat 的差別。
 
-## 5. 結論
+### A.5. 結論
 
 **1. fusion 幫忙還是幫倒忙？**
 - **大鼓、小鼓、桶鼓：幫忙或中性。**
@@ -351,7 +620,7 @@
   - 外部研究的數字是 0.704，低於 ADTOF 直跑。
   - 依現有資訊不建議投入；如果要試，需要你先登入 HuggingFace 並同意授權條款。
 
-## 6. 建議的下一步（依效益排序）
+### A.6. 建議的下一步（依效益排序）
 
 1. **修 hi-hat：** 處理開鈸持續響時的再觸發（類似現有的「Crash 延音中的再敲擊」規則，要求 hh 分軌有新的起音），以及 HO/HH 的判定。這是目前最大的誤差來源。可以先在 xiangyang 用原始鼓軌當參考驗證。
 2. **建立真正的 ground truth：** 每首歌人工校正 1–2 分鐘（或找可信的人工譜），才能算真正的 F1。目前唯一的參考 R 是 ADTOF 產生的，而且 fusion 有在這首歌上調過參數，所有結論都受這個限制。
@@ -360,7 +629,7 @@
 5. **裝飾音記譜：** 原始鼓軌上的 55 組裝飾音或 flam 目前都被合併成一顆。要不要用倚音記號呈現，是記譜決策，不是偵測問題。
 6. **不整合 ADT_STR / MuScriptor。**
 
-## 7. 歷次改版的準確度（xiangyang 混音版 vs R；`versions.py` → `out/versions.json`）
+### A.7. 歷次改版的準確度（xiangyang 混音版 vs R；`versions.py` → `out/versions.json`）
 
 每次重新產生譜時，系統都會留下舊版備份（`data/projects|benchmarks/xiangyang-sen/backups/`）。這裡把每一版拿來和同一份 R 比，只看有鼓的小節。
 
@@ -394,6 +663,10 @@ PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python run_modes.py      #
 PYTORCH_ENABLE_MPS_FALLBACK=1 HF_HOME=$PWD/hf_cache .venv-adtstr/bin/python run_adtstr.py   # D（需先建 .venv-adtstr 與下載權重到 vendor/）
 PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python analyze.py
 PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python versions.py
+PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python reference.py      # 對齊 Songsterr MIDI（reference_tabs/ 需先放好）
+PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python evaluate_ref.py
+../../backend/.venv/bin/python sample_ref_sheets.py
+PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python render_ref_ab.py
 ../../backend/.venv/bin/python sample_sheets.py
 PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python render_ab.py
 ../../backend/.venv/bin/python make_report.py

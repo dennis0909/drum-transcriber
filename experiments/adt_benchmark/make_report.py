@@ -14,6 +14,13 @@ META = json.loads((HERE / "out/modes_meta.json").read_text(encoding="utf-8"))
 DMETA = json.loads((HERE / "out/adtstr_meta.json").read_text(encoding="utf-8"))
 VIS = json.loads((HERE / "out/sample_visual_summary.json").read_text(encoding="utf-8"))
 VER = json.loads((HERE / "out/versions.json").read_text(encoding="utf-8"))
+REFR = json.loads((HERE / "out/ref_results.json").read_text(encoding="utf-8"))
+ALIGN = json.loads((HERE / "out/reference_alignment.json").read_text(encoding="utf-8"))
+FOV = json.loads((HERE / "out/fusion_only_false_visual.json").read_text(encoding="utf-8"))
+SONGN = {"link-song-b6bbf3": "hue《爛情歌》", "link-song": "Slash《Nothing to Say》"}
+VNAME = {"A": "A fusion（現有，量化前時間）", "A_grid": "A fusion（量化後，app 實際播放）", "B": "B ADTOF×混音",
+         "C": "C ADTOF×Demucs 鼓軌（官方門檻）", "Cp": "Cp ADTOF×鼓軌（專案門檻，fusion 的輸入）",
+         "D_stem": "D ADT_STR τ0.8×鼓軌", "D_mix": "D' ADT_STR τ0.8×混音", "H": "H 混合：fusion 的大鼓＋B 的其餘類別"}
 C5 = ["kick", "snare", "tom", "hat", "cymbal"]
 NAMES = {"A": "A fusion（現有）", "B": "B ADTOF×混音", "C": "C ADTOF×Demucs 鼓軌（官方門檻）",
          "Cp": "Cp ADTOF×鼓軌（專案門檻＋去重，fusion 的輸入）", "D_stem": "D ADT_STR τ0.8×鼓軌",
@@ -61,6 +68,47 @@ def version_table():
     return "\n".join(rows)
 
 
+def ref_score_table(key):
+    sc = REFR[key]["scores"]
+    rows = ["| 變體 | 全部 P | 全部 R | macro-F1 (5類) | macro-F1 (hat+鈸合併) | kick P/R/F | snare P/R/F | tom P/R/F | hat P/R/F | cymbal P/R/F |",
+            "|---|---:|---:|---:|---:|---|---|---|---|---|"]
+    for m in ("A", "A_grid", "B", "C", "Cp", "H", "D_stem", "D_mix"):
+        d = sc[m]
+        rows.append(f"| {VNAME[m]} | {d['all_P']:.2f} | {d['all_R']:.2f} | **{d['macro5_F']:.3f}** | {d['macro4_metal_F']:.3f} | " +
+                    " | ".join(f"{d[c]['P']:.2f}/{d[c]['R']:.2f}/{d[c]['F']:.2f}" for c in C5) + " |")
+    return "\n".join(rows)
+
+
+def fusion_excl_table(key):
+    fx = REFR[key]["fusion_exclusive"]
+    rows = ["| 類別 | A 有、B 沒有 | 其中參考譜有 | B 有、A 沒有 | 其中參考譜有 | A 有、Cp 沒有（fusion 加的） | 其中參考譜有 | Cp 有、A 沒有（fusion 刪的） | 其中參考譜有 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    tot = [0] * 8
+    for c in C5:
+        b, cp = fx["B"][c], fx["Cp"][c]
+        vals = [b["A_only"], b["A_only_true"], b["B_only"], b["B_only_true"], cp["A_only"], cp["A_only_true"], cp["Cp_only"], cp["Cp_only_true"]]
+        tot = [x + y for x, y in zip(tot, vals)]
+        rows.append(f"| {c} | " + " | ".join(str(v) for v in vals) + " |")
+    rows.append("| **合計** | " + " | ".join(f"**{v}**" for v in tot) + " |")
+    return "\n".join(rows), tot
+
+
+def ref_sweep_table(key):
+    rows = ["| 來源 | 類別 | 官方門檻 P/R/F (n) | 最佳門檻 | 最佳 P/R/F (n) |", "|---|---|---|---:|---|"]
+    for src, d in REFR[key]["sweep"].items():
+        for c, curve in d.items():
+            o = min(curve, key=lambda e: abs(e["thr"] - OFF[c])); b = max(curve, key=lambda e: e["F"])
+            rows.append(f"| {src} | {c} | {o['P']:.2f}/{o['R']:.2f}/{o['F']:.2f} ({o['n']}) | {b['thr']:.2f} | {b['P']:.2f}/{b['R']:.2f}/{b['F']:.2f} ({b['n']}) |")
+    return "\n".join(rows)
+
+
+def fov_table(key):
+    rows = ["| # | 秒 | 類別 | 判定 | 說明 |", "|---:|---:|---|---|---|"]
+    for i, r in enumerate(FOV[key]["rows"], 1):
+        rows.append(f"| {i} | {r['time_sec']} | {r['class5']} | {r['verdict']} | {r['note']} |")
+    return "\n".join(rows)
+
+
 def sweep_table(song):
     rows = ["| 來源 | 類別 | 參考 | 官方門檻 P/R/F (n) | 最佳門檻 | 最佳 P/R/F (n) |", "|---|---|---|---|---:|---|"]
     for src, d in R[song]["sweep"].items():
@@ -95,7 +143,7 @@ sv = {s: R[s]["sample_A_only"] for s in (xy, ls)}
 lab = {s: R[s]["metal_label_confusion"] for s in (xy, ls)}
 art = {s: R[s]["articulation"] for s in (xy, ls)}
 
-md = f"""# 鼓採譜 pipeline 實測比較：ADTOF 直跑 vs 現有 fusion vs ADT_STR
+old_md = f"""# 鼓採譜 pipeline 實測比較：ADTOF 直跑 vs 現有 fusion vs ADT_STR
 
 產生日期：2026-12-12。實驗程式：`experiments/adt_benchmark/`（`run_modes.py`、`run_adtstr.py`、`analyze.py`、`sample_sheets.py`、`render_ab.py`、`make_report.py`）。
 本報告所有表格由 `make_report.py` 從 `out/results.json`、`out/modes_meta.json`、`out/adtstr_meta.json`、`out/<歌>/sample_A_only_vs_B.csv` 直接產生；hit list 在 `out/<歌>/hits_*.csv`（欄位 time_sec, class5, articulation13, velocity, confidence）。
@@ -362,5 +410,208 @@ PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python render_ab.py
 ```
 注意：`analyze.py` 會覆寫抽樣表，目視判定欄（`visual_verdict`）要重新填，填法見本次執行紀錄的 `out/sample_visual_summary.json`。
 """
+
+
+def compose(old: str) -> str:
+    i_pipe = old.index("## 1. Pipeline 現況")
+    i_rest = old.index("## 2. 方法")
+    i_rerun = old.index("## 附錄：重跑方式")
+    old_summary = old[old.index("## 0. 摘要"):i_pipe]
+    pipeline = old[i_pipe:i_rest]
+    rest = old[i_rest:i_rerun]
+    rerun = old[i_rerun:]
+    hb, ls_ = "link-song-b6bbf3", "link-song"
+    sc = {k: REFR[k]["scores"] for k in (hb, ls_)}
+    ex = {k: fusion_excl_table(k) for k in (hb, ls_)}
+    art = {k: REFR[k]["articulation"] for k in (hb, ls_)}
+    al = ALIGN
+    fsum = {k: FOV[k]["summary"] for k in (hb, ls_)}
+    head = f"""# 鼓採譜 pipeline 實測比較：現有 fusion vs ADTOF 直跑 vs ADT_STR（以人工譜評分）
+
+更新：2026-12-13。實驗程式在 `experiments/adt_benchmark/`（分支 `exp/adt-benchmark`），不改 pipeline 預設行為。
+- 主體（第 2–4 節）：以 Songsterr 人工鼓譜評分 hue《爛情歌》與 Slash《Nothing to Say》，算的是**真正的 P/R/F**（±50ms）。
+- 附錄 A：12/12 用「ADTOF 跑原始鼓軌」當銀標的《向陽 x 森》分析。
+- 數字來源：表格由 `make_report.py` 從 `out/ref_results.json`、`out/reference_alignment.json`、`out/fusion_only_false_visual.json` 等結果檔產生。
+- 參考檔：`reference_tabs/`，僅供個人非商業使用，不進 git、不散佈。
+
+## 0. 摘要
+
+- **兩首歌結論不同：**
+  - hue：fusion（A）和 ADTOF 直跑混音（B）幾乎一樣，macro-F1 {sc[hb]['A']['macro5_F']:.3f} vs {sc[hb]['B']['macro5_F']:.3f}；fusion 精確率較高（{sc[hb]['A']['all_P']:.2f} vs {sc[hb]['B']['all_P']:.2f}）。
+  - Slash：B 明顯較好，{sc[ls_]['B']['macro5_F']:.3f} vs {sc[ls_]['A']['macro5_F']:.3f}；fusion 精確率也較低（{sc[ls_]['A']['all_P']:.2f} vs {sc[ls_]['B']['all_P']:.2f}）。
+- **最大的落差來自 ADTOF 吃什麼，不是 fusion 規則：**
+  - Slash 上 ADTOF 跑 Demucs 鼓軌（C）只有 {sc[ls_]['C']['macro5_F']:.3f}，跑混音（B）是 {sc[ls_]['B']['macro5_F']:.3f}。
+  - fusion 在自己的輸入上其實有改善（Cp {sc[ls_]['Cp']['macro5_F']:.3f} → A {sc[ls_]['A']['macro5_F']:.3f}）。
+- **fusion 比 B 多出來的音，只有約四成在參考譜裡**（hue {ex[hb][1][1]}/{ex[hb][1][0]}、Slash {ex[ls_][1][1]}/{ex[ls_][1][0]}），**錯法兩首不同：**
+  - 有效的部分：fusion 刪掉的音大多本來就是錯的；大鼓（Slash 召回 0.92 vs B 0.84）和奏法標籤有用。
+  - hue：抽樣 20 個「fusion 獨有、參考譜沒有」的音，{fsum[hb].get('false', 0)} 個頻譜上沒有起音（鬼音、安靜段的 hat、桶鼓餘音）。
+  - Slash：{fsum[ls_].get('wrong_class', 0)} 個是類別標錯（Crash 寫成開鈸、小鼓被改道成桶鼓），真正的假音只有 {fsum[ls_].get('false', 0)} 個。
+- **奏法：**
+  - hi-hat 開/閉在兩首分別對 {art[hb]['hat']['same_label']}/{art[hb]['hat']['pairs']}、{art[ls_]['hat']['same_label']}/{art[ls_]['hat']['pairs']}；錯的幾乎都是閉鈸被寫成開鈸。
+  - Ride vs Crash 對 {art[hb]['cymbal']['same_label']}/{art[hb]['cymbal']['pairs']}、{art[ls_]['cymbal']['same_label']}/{art[ls_]['cymbal']['pairs']}（Slash 的錯多半是「第二片 Crash」被記成 CR）。
+  - 桶鼓高低只對約一半。
+  - 參考譜沒有鬼音或重音記號，所以 SG/SR 無法評估。
+- **混合版 H**（大鼓用 fusion、其餘用 B）：hue {sc[hb]['H']['macro5_F']:.3f}、Slash {sc[ls_]['H']['macro5_F']:.3f}，兩首都是最高。
+- **建議：** 改成 ADTOF 跑混音決定「哪一類鼓」，fusion 只負責大鼓時間和奏法標籤。但要先處理 B 在《向陽 x 森》上把 hat 判成鈸的問題（附錄 A）。細節見第 3 節。
+- **ADT_STR：** 兩首都明顯較差（hue {sc[hb]['D_stem']['macro5_F']:.3f}、Slash {sc[ls_]['D_stem']['macro5_F']:.3f}）。MuScriptor 沒有測（權重要申請）。
+
+"""
+    sec2 = f"""## 2. 人工參考譜評分（hue《爛情歌》、Slash《Nothing to Say》）
+
+### 2.1 參考檔與對齊
+
+| | hue《爛情歌》 | Slash《Nothing to Say》 |
+|---|---|---|
+| 參考檔 | Songsterr s736916，rev 2026-11-09，MIDI 第 0 軌（另有 .gp） | Songsterr s1471116（Right version），rev 2025-05-14，MIDI 第 3 軌（另有 .gp） |
+| 鼓音數 / 小節 | {al[hb]['ref_notes']} / 149（第 5 小節起） | {al[ls_]['ref_notes']} / 211 |
+| 譜長 vs 我們的音訊 | {al[hb]['ref_length_s']}s vs {al[hb]['audio_length_s']}s（MV 有片頭片尾） | {al[ls_]['ref_length_s']}s vs {al[ls_]['audio_length_s']}s |
+| 對齊 | 時間 × {al[hb]['global_scale']} + {al[hb]['global_offset_s']}s；每 10 秒局部修正 {al[hb]['local_shift_ms']['min']}～{al[hb]['local_shift_ms']['max']}ms | 時間 × {al[ls_]['global_scale']} + {al[ls_]['global_offset_s']}s；局部修正 {al[ls_]['local_shift_ms']['min']}～{al[ls_]['local_shift_ms']['max']}ms |
+| 驗證：±25ms 內有分軌起音（對照組：平移 100ms） | 大鼓 {al[hb]['check']['kick']['aligned_within_25ms']:.0%}（{al[hb]['check']['kick']['control_shift_100ms']:.0%}）、小鼓 {al[hb]['check']['snare']['aligned_within_25ms']:.0%}（{al[hb]['check']['snare']['control_shift_100ms']:.0%}） | 大鼓 {al[ls_]['check']['kick']['aligned_within_25ms']:.0%}（{al[ls_]['check']['kick']['control_shift_100ms']:.0%}）、小鼓 {al[ls_]['check']['snare']['aligned_within_25ms']:.0%}（{al[ls_]['check']['snare']['control_shift_100ms']:.0%}） |
+| GH chart | 不存在 | 沒有放進資料夾（`reference_tabs/` 和 `~/Downloads` 都找不到），未使用 |
+
+**對齊方法**（`reference.py`）：
+- 用 DrumSep 大鼓、小鼓分軌的 2ms RMS 起音對時，沒有用任何採譜模型的輸出，也沒有用 `librosa.onset_strength`。
+- 第一版對齊用三個頻帶的起音曲線，結果錯了（被 hi-hat 帶偏，F1 全部只有 0.1–0.3），已經捨棄。
+- 二次確認：所有變體對參考譜的命中數，都在平移 0ms 附近最高（`ref_results.json` → `alignment_check`）。
+- 評分範圍只限參考譜有鼓的區間（hue {REFR[hb]['span_s']}、Slash {REFR[ls_]['span_s']} 秒）。
+
+### 2.2 逐類 P/R/F（±50ms，最近的先配，一對一）
+
+**{SONGN[hb]}**（參考譜：kick {REFR[hb]['ref_counts']['kick']}、snare {REFR[hb]['ref_counts']['snare']}、tom {REFR[hb]['ref_counts']['tom']}、hat {REFR[hb]['ref_counts']['hat']}、cymbal {REFR[hb]['ref_counts']['cymbal']}）
+
+{ref_score_table(hb)}
+
+**{SONGN[ls_]}**（參考譜：kick {REFR[ls_]['ref_counts']['kick']}、snare {REFR[ls_]['ref_counts']['snare']}、tom {REFR[ls_]['ref_counts']['tom']}、hat {REFR[ls_]['ref_counts']['hat']}、cymbal {REFR[ls_]['ref_counts']['cymbal']}）
+
+{ref_score_table(ls_)}
+
+容許度改成 ±30ms 時排名不變（`scores_tol30`）。
+
+### 2.3 fusion 有沒有多加假音？（全部清點，不是抽樣）
+
+**{SONGN[hb]}**
+
+{ex[hb][0]}
+
+**{SONGN[ls_]}**
+
+{ex[ls_][0]}
+
+**讀法：**
+- **A 對 B：**
+  - hue：fusion 獨有的音有 {ex[hb][1][1]}/{ex[hb][1][0]} 個在參考譜裡；B 獨有的是 {ex[hb][1][3]}/{ex[hb][1][2]} 個。比例差不多。
+  - Slash：fusion 獨有的只有 {ex[ls_][1][1]}/{ex[ls_][1][0]} 對；B 獨有的有 {ex[ls_][1][3]}/{ex[ls_][1][2]} 對，B 明顯較好。
+- **fusion 相對它自己的輸入（Cp）：**
+  - 加上去的音：約一半是真的（hue {ex[hb][1][5]}/{ex[hb][1][4]}，Slash {ex[ls_][1][5]}/{ex[ls_][1][4]}）。
+  - 刪掉的音：大多本來就是錯的，刪掉的裡面真的只有 hue {ex[hb][1][7]}/{ex[hb][1][6]}、Slash {ex[ls_][1][7]}/{ex[ls_][1][6]}。
+  - 所以 fusion 的「刪」有用，「加」的品質普通。
+
+### 2.4 抽樣：fusion 獨有、參考譜也沒有的音，到底是什麼？
+
+- **抽樣方式：** 每首從「A 有、B 沒有、參考譜同類也沒有」的音裡隨機抽 20 個（seed 7）。
+- **判斷方式：** 畫出 Demucs 鼓軌 ±250ms 的頻譜，標上參考譜的音（綠色＝同類、灰色＝其他類），由我目視判斷（推測）。
+- **頻譜圖：** `out/<歌>/fusion_only_false_sheet.png`。
+- **結果：**
+  - hue：{fsum[hb]}
+  - Slash：{fsum[ls_]}
+- **`wrong_class` 的意思：** 那個時間點確實有鼓，參考譜也有，只是類別不同，例如 fusion 寫開鈸、譜上是 Crash。
+
+**{SONGN[hb]}**
+
+{fov_table(hb)}
+
+**{SONGN[ls_]}**
+
+{fov_table(ls_)}
+
+### 2.5 奏法（A 和參考譜都抓到的同一下）
+
+**hi-hat 開/閉：**
+- hue：{art[hb]['hat']['confusion_ref->ours']}
+- Slash：{art[ls_]['hat']['confusion_ref->ours']}
+
+**鈸（Ride/Crash）：**
+- hue：{art[hb]['cymbal']['confusion_ref->ours']}
+- Slash：{art[ls_]['cymbal']['confusion_ref->ours']}
+
+**桶鼓：**
+- hue：{art[hb]['tom']['confusion_ref->ours']}
+- Slash：{art[ls_]['tom']['confusion_ref->ours']}
+
+**hat 和鈸的大類混淆：**
+- A：hue {art[hb]['metal_class_A']}；Slash {art[ls_]['metal_class_A']}
+- B：hue {art[hb]['metal_class_B']}；Slash {art[ls_]['metal_class_B']}
+
+觀察：
+- **Slash 的鈸被大量寫成 hat：** 參考譜的鈸有 {art[ls_]['metal_class_A']['ref cymbal -> A hat']} 次被 A 寫成 hat，B 只有 {art[ls_]['metal_class_B']['ref cymbal -> B hat']} 次。這是 Slash 上 fusion 鈸召回只有 0.36 的主因。
+- **hue 反過來：** 參考譜的 hat 被寫成鈸，A {art[hb]['metal_class_A']['ref hat -> A cymbal']} 次、B {art[hb]['metal_class_B']['ref hat -> B cymbal']} 次。這也是 hue 每種變體鈸精確率都只有 0.33–0.42 的原因。也有一部分可能是社群譜把 Crash 記成 hat，或簡化了。
+- **一旦大類對了，細分奏法大致可信：**
+  - 開/閉 hat 正確率 85–87%，錯的幾乎都是閉鈸寫成開鈸。
+  - Ride/Crash 74–100%。
+  - 桶鼓高低只有約一半對，參考譜和我們的桶鼓編號方式也不一定一致。
+
+### 2.6 量化與門檻
+
+- **量化影響：** 量化前後的 macro-F1 只差 {sc[hb]['A']['macro5_F'] - sc[hb]['A_grid']['macro5_F']:+.3f}（hue）、{sc[ls_]['A']['macro5_F'] - sc[ls_]['A_grid']['macro5_F']:+.3f}（Slash），影響很小。這兩首的參考譜沒有快於 32 分音符的裝飾音。
+- **門檻掃描**（ADTOF activation 每 0.02 一格，對參考譜）：
+
+**{SONGN[hb]}**
+
+{ref_sweep_table(hb)}
+
+**{SONGN[ls_]}**
+
+{ref_sweep_table(ls_)}
+
+**門檻結論：**
+- 大鼓、小鼓、桶鼓的官方門檻已經接近最佳。
+- 鈸的最佳門檻兩首方向相反（hue 鼓軌要 0.52，Slash 鼓軌要 0.08），**不能設成一個全域值**。
+- Slash 混音上的 hat 降到 0.08 有 +5pp，但 hue 上沒有效果。
+- 結論：門檻不是主要的槓桿。
+
+## 3. 結論與建議
+
+1. **fusion 是幫忙還是幫倒忙？**
+   - hue：持平。fusion 刪掉 B 的假鈸，精確率較高；但多了鬼音、hat、桶鼓餘音這類假音，漏抓也較多。
+   - Slash：幫倒忙，約 −10 分 macro-F1。主因有三：
+     - ADTOF 吃的是 Demucs 鼓軌，而不是混音。
+     - Crash 被寫成開鈸。
+     - 小鼓被改道成桶鼓的規則誤判（Slash 桶鼓精確率 0.36）。
+   - fusion 真正有貢獻的地方：大鼓（Slash 召回 +8pp）、刪掉 ADTOF 的錯誤、奏法細分。
+2. **改成「ADTOF 跑混音為主、fusion 只負責奏法」的預期：**
+   - 用混合版 H 粗估：hue {sc[hb]['A']['macro5_F']:.3f}→{sc[hb]['H']['macro5_F']:.3f}，Slash {sc[ls_]['A']['macro5_F']:.3f}→{sc[ls_]['H']['macro5_F']:.3f}。
+   - 但附錄 A 的《向陽 x 森》顯示，ADTOF 跑混音會把大量 hat 判成鈸。所以 hat 和鈸的分界應該交給 fusion 的分軌特徵，ADTOF 只決定「這裡有沒有金屬類的音」。hat＋鈸合併後的偵測 F1，B 和 A 的差距在 0.01 以內或更好（《向陽 x 森》銀標 0.76 vs 0.755）：hue {sc[hb]['B']['metal']['F']:.2f} vs {sc[hb]['A']['metal']['F']:.2f}、Slash {sc[ls_]['B']['metal']['F']:.2f} vs {sc[ls_]['A']['metal']['F']:.2f}。
+   - 這是推測，要實作後在三首上重新驗證。
+3. **門檻：** 不建議改全域值（見 2.6）。
+4. **ADT_STR / MuScriptor：** 不整合。ADT_STR 在兩首人工譜上都明顯落後，而且慢約 8–35 倍。
+
+**下一步（依效益排序）：**
+1. 在實驗分支做「ADTOF 跑混音偵測、fusion 分奏法」的版本，用這三首（兩首人工譜＋《向陽 x 森》銀標）評分。
+2. 修 Crash→開鈸的判定：Slash 上參考譜的鈸有 {art[ls_]['metal_class_A']['ref cymbal -> A hat']} 次被寫成 hat。
+3. 收緊「小鼓改道成桶鼓」規則：Slash 上 fusion 獨有的桶鼓 {REFR[ls_]['fusion_exclusive']['B']['tom']['A_only']} 顆，只有 {REFR[ls_]['fusion_exclusive']['B']['tom']['A_only_true']} 顆是真的。
+4. 鬼音和安靜段 hat 的門檻：hue 抽樣的假音主要就是這兩種。
+5. 補更多人工譜（Scorpions、Ozzy 等），兩首歌的結論還不夠穩。
+
+## 4. 試聽檔（`exports/benchmark/<歌>/vs_reference/`）
+
+- 每首都有以下檔案，全部用 app 同一套鼓組合成：
+  - `REF_songsterr_over_mix.mp3`：社群譜合成的鼓疊在原曲上，用來確認對齊。
+  - `<變體>_over_mix.mp3`：各變體的合成鼓疊在原曲上（原曲 −6dB）。
+  - `LR_REF-left_vs_<變體>-right.mp3`：左聲道是社群譜、右聲道是該變體。
+- 變體：A_fusion_grid、B_adtof_mix、C_adtof_stem、D_adtstr_stem、H_hybrid。
+- 社群譜沒有鬼音和重音，所以它的合成鼓聽起來會比較平。
+
+"""
+    appendix = "---\n\n# 附錄 A：《向陽 x 森》銀標與 agreement 分析（2026-12-12）\n\n" + old_summary.replace("## 0. 摘要", "### A.0 當時的摘要") + ("\n" + rest).replace("\n### ", "\n#### ").replace("\n## ", "\n### A.")
+    rerun = rerun.replace("PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python versions.py\n",
+                          "PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python versions.py\n"
+                          "PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python reference.py      # 對齊 Songsterr MIDI（reference_tabs/ 需先放好）\n"
+                          "PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python evaluate_ref.py\n"
+                          "../../backend/.venv/bin/python sample_ref_sheets.py\n"
+                          "PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python render_ref_ab.py\n")
+    return head + pipeline + sec2 + appendix + rerun
+
+
+md = compose(old_md)
 (HERE / "REPORT.md").write_text(md, encoding="utf-8")
 print("REPORT.md", len(md))

@@ -60,6 +60,7 @@ class Song:
 SONGS = {
     "xiangyang-sen": Song("xiangyang-sen", ROOT / "data/benchmarks/xiangyang-sen", ROOT / "data/projects/xiangyang-sen"),
     "link-song": Song("link-song", ROOT / "data/benchmarks/link-song", None),
+    "link-song-b6bbf3": Song("link-song-b6bbf3", ROOT / "data/benchmarks/link-song-b6bbf3", None),
 }
 
 HitRow = tuple[float, str, str, int, float]  # time_sec, class5, articulation, velocity, confidence
