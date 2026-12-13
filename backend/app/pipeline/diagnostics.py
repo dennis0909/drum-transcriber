@@ -13,7 +13,7 @@ from typing import Iterator, Optional
 import numpy as np
 
 from app.models.score import BarData, HitEvent, ScoreDocument, TupletGroup
-from app.pipeline.adtof_adapter import ACT_CACHE_NAME, ADTOF_CLASS_ORDER, ADTOF_FPS
+from app.pipeline.adtof_adapter import ACT_CACHE_NAME, ADTOF_CLASS_ORDER, ADTOF_FPS, MIX_ACT_CACHE_NAME
 
 FAMILY_COL: dict[str, int] = {
     "BD": 0,
@@ -46,14 +46,29 @@ def load_activations(project_dir: Path) -> Optional[np.ndarray]:
         return np.asarray(data["act"], dtype=np.float32)
 
 
+def load_mix_activations(project_dir: Path) -> Optional[np.ndarray]:
+    """Cached ADTOF activations of the unseparated song (Stage 3 second opinion), if any."""
+    path = Path(project_dir) / MIX_ACT_CACHE_NAME
+    if not path.exists():
+        return None
+    with np.load(path) as data:
+        return np.asarray(data["act"], dtype=np.float32)
+
+
 def act_at(act: np.ndarray, t: float, col: int, win: float = 0.03) -> float:
     i0 = max(0, int(round((t - win) * ADTOF_FPS)))
     i1 = min(len(act), int(round((t + win) * ADTOF_FPS)) + 1)
     return float(np.max(act[i0:i1, col])) if i1 > i0 else 0.0
 
 
-def strong_disagreements(score: ScoreDocument, act: np.ndarray, on: float = 0.5, off: float = 0.2) -> Counter:
-    """Events whose family ADTOF rules out (< off) while confidently hearing another (>= on), e.g. 'SD->TT'."""
+def strong_disagreements(
+    score: ScoreDocument, act: np.ndarray, on: float = 0.5, off: float = 0.2, mix_act: Optional[np.ndarray] = None
+) -> Counter:
+    """Events whose family ADTOF rules out (< off) while confidently hearing another (>= on), e.g. 'SD->TT'.
+
+    With ``mix_act``, a disagreement is dropped when ADTOF on the unseparated mix clearly backs the written
+    family (>= 0.3 and >= 2x the stem model's pick): human tabs showed the stem model is the one wrong there.
+    """
     out: Counter = Counter()
     for _, _, _, ev in iter_events(score):
         if ev.time_sec is None or ev.v == "RC":
@@ -63,6 +78,10 @@ def strong_disagreements(score: ScoreDocument, act: np.ndarray, on: float = 0.5,
         acts = {c: act_at(act, ev.time_sec, c) for c in group}
         best = max(group, key=lambda c: acts[c])
         if best != fam and acts[best] >= on and acts[fam] < off:
+            if mix_act is not None:
+                m_fam, m_best = act_at(mix_act, ev.time_sec, fam), act_at(mix_act, ev.time_sec, best)
+                if m_fam >= 0.3 and m_fam >= 2.0 * m_best:
+                    continue
             out[f"{ev.v}->{COL_NAMES[best]}"] += 1
     return out
 

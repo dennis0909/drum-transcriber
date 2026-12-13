@@ -16,6 +16,7 @@ from app.pipeline.diagnostics import (
     act_at,
     iter_events,
     load_activations,
+    load_mix_activations,
     strong_disagreements,
     unevidenced_events,
     unison_offset_ms,
@@ -568,11 +569,13 @@ def test_drum_families_agree_with_adtof() -> None:
         act = load_activations(project_dir)
         if act is None:
             continue
-        dis = strong_disagreements(sc, act)
+        mix_act = load_mix_activations(project_dir)
+        dis = strong_disagreements(sc, act, mix_act=mix_act)
         # Toms that separation routed into the snare stem must not stay written as snare.
         snare_as_tom = sum(n for k, n in dis.items() if k.split("->")[0] in ("SD", "SR", "SG") and k.endswith("TT"))
         assert snare_as_tom <= 3, f"{project_dir.name}: snare hits ADTOF hears as toms: {dict(dis)}"
-        # A crash needs CY >= 0.12 or CY clearly above the hi-hat's (validated on the isolated drum track).
+        # A crash needs CY >= 0.12 or CY clearly above the hi-hat's (validated on the isolated drum track),
+        # or the mix model's crash evidence Stage 3 promotes on (Slash tab: the stem model misses those crashes).
         crash_without_evidence = [
             (bar.bar, slot)
             for bar, slot, _, e in iter_events(sc)
@@ -580,6 +583,7 @@ def test_drum_families_agree_with_adtof() -> None:
             and e.time_sec is not None
             and act_at(act, e.time_sec, 4) < 0.12
             and act_at(act, e.time_sec, 4) < 0.25 * max(act_at(act, e.time_sec, 3), 0.02)
+            and not (mix_act is not None and act_at(mix_act, e.time_sec, 4) >= 0.5 and act_at(mix_act, e.time_sec, 3) < 0.1)
         ]
         assert len(crash_without_evidence) <= 3, f"{project_dir.name}: crashes without CY evidence {crash_without_evidence}"
         ghosts = unevidenced_events(sc, act, frozenset({"SG"}), (1,), 0.08)

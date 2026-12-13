@@ -134,6 +134,7 @@ def run_full_pipeline(
         progress_cb=_emit(3),
         models_used_out=meta.models_used,
         clean_drums=attached is not None or drums_only,
+        mix_audio=source_copy,
     )
     # Stage 3 phase-aligns bar_frames onto the drum attacks in place; re-derive what Stage 2 built from them.
     beat_points = build_beat_points(bar_frames)
