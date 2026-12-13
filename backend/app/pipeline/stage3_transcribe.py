@@ -22,7 +22,7 @@ from app.models.score import (
     TupletGroup,
     VoiceCode,
 )
-from app.pipeline.adtof_adapter import ADTOF_FPS, run_adtof_on_drums
+from app.pipeline.adtof_adapter import ADTOF_FPS, run_adtof_on_drums, run_adtof_on_mix
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,21 @@ HOP_ONSET = 128  # ~2.90 ms at 44100 Hz
 
 # Minimum ADTOF frame activation (sub-threshold) a stem-only rescue must show for its own family.
 RESCUE_MIN_ACT: dict[str, float] = {"BD": 0.06, "SG": 0.08, "TT": 0.10, "CYM": 0.06}
+# Kick-stem onsets the stem's ADTOF missed are kept only if ADTOF on the unseparated mix also hears a kick:
+# against human tabs, rescued kicks the mix model rejects were mostly bass notes bleeding into the kick stem.
+RESCUE_MIX_MIN_BD = 0.15
+# Open hats that ADTOF on the mix hears as a cymbal and not at all as a hi-hat are crashes the separation
+# smeared into the hi-hat stem (human tabs: 125 of 131 such hits were crashes; closed hats never qualified).
+MIX_CRASH_MIN_CY = 0.50
+MIX_CRASH_MAX_HH = 0.10
+# ...and the crash stem must carry real energy: on the isolated-drum-track song the mix model called open hats
+# "cymbal" while the crash stem sat ~34 dB under the hi-hat stem (Slash crashes: median ~5 dB, 88% within 18 dB).
+MIX_CRASH_MIN_STEM_DB = -18.0
+# Toms the drum-stem model hears but the mix model hears as a clear snare: separation turns snare body into
+# the toms stem (human tabs: Slash 83% of such false toms sat on a written snare). Real SD+FT unisons keep
+# a strong mix tom activation and fail the ratio.
+MIX_SNARE_MIN_SD = 0.30
+MIX_SNARE_OVER_TT = 2.0
 # Stem routing errors: MDX23C sometimes puts rack toms in the snare stem; ADTOF decides the family.
 TOM_REROUTE_MIN_TT = 0.40
 TOM_REROUTE_TT_OVER_SD = 1.5
@@ -1193,6 +1208,7 @@ def _fuse_kick_hits(
     active_intervals: list[tuple[float, float]],
     ev: _Evidence,
     sr: int,
+    ev_mix: Optional[_Evidence] = None,
 ) -> tuple[list[RawHit], list[float]]:
     """Fuse ADTOF Kick + Kick stem verification, rescue loud misses, and suppress decay ripples."""
     kick_p95 = max(_active_peak_p95(audio["kick"], sr, active_intervals), 0.02)
@@ -1216,6 +1232,8 @@ def _fuse_kick_hits(
         adtof_times_sorted = sorted(adtof_times_raw)
         for t, pk, rw in raw_kick:
             if ev.at(t, "BD") < RESCUE_MIN_ACT["BD"]:
+                continue
+            if ev_mix is not None and ev_mix.at(t, "BD") < RESCUE_MIX_MIN_BD:
                 continue
             if pk >= 0.28 * kick_p95 and not _has_concurrent_hit(t, adtof_times_sorted, 0.045):
                 k_pre = _window_rms(y_kick_f, sr, t - 0.022, 12.0, 12.0)
@@ -2055,6 +2073,45 @@ def _fuse_cymbal_hits(
     return out
 
 
+def _promote_mix_crashes(hits: list[RawHit], ev_mix: _Evidence, audio: dict[str, np.ndarray], sr: int) -> list[RawHit]:
+    """Relabel HO as CR where the unseparated mix sounds like a cymbal and not a hi-hat."""
+    crash_times = sorted(h.time_sec for h in hits if h.voice == "CR")
+    out: list[RawHit] = []
+    for h in hits:
+        if (
+            h.voice == "HO"
+            and ev_mix.at(h.time_sec, "CY") >= MIX_CRASH_MIN_CY
+            and ev_mix.at(h.time_sec, "HH") < MIX_CRASH_MAX_HH
+            and 20.0 * np.log10(
+                (_window_rms(audio["crash"], sr, h.time_sec, 5.0, 30.0) + 1e-9)
+                / (_window_rms(audio["hh"], sr, h.time_sec, 5.0, 30.0) + 1e-9)
+            )
+            >= MIX_CRASH_MIN_STEM_DB
+        ):
+            if _has_concurrent_hit(h.time_sec, crash_times, 0.035):
+                continue
+            h = RawHit("crash", "CR", h.time_sec, h.peak, h.rms_win, max(h.vel, 96), confidence=h.confidence)
+        out.append(h)
+    return out
+
+
+def _reroute_mix_snares(
+    tom_hits: list[RawHit], snare_times: list[float], ev_mix: _Evidence
+) -> tuple[list[RawHit], list[RawHit]]:
+    """Split tom hits into (kept toms, new snares) using the mix model; drop ones a snare already covers."""
+    st = sorted(snare_times)
+    toms: list[RawHit] = []
+    snares: list[RawHit] = []
+    for h in tom_hits:
+        sd = ev_mix.at(h.time_sec, "SD")
+        if sd >= MIX_SNARE_MIN_SD and sd >= MIX_SNARE_OVER_TT * ev_mix.at(h.time_sec, "TT"):
+            if not _has_concurrent_hit(h.time_sec, st, 0.035):
+                snares.append(RawHit("snare", "SD", h.time_sec, h.peak, h.rms_win, h.vel, confidence=h.confidence))
+            continue
+        toms.append(h)
+    return toms, snares
+
+
 def _tuplet_by_beat(bar: BarData) -> dict[int, TupletGroup]:
     return {tg.beat: tg for tg in bar.tuplets}
 
@@ -2802,10 +2859,12 @@ def transcribe_drums(
     progress_cb: Optional[Callable[[str, float], None]] = None,
     models_used_out: Optional[dict[str, str]] = None,
     clean_drums: bool = False,
+    mix_audio: Optional[Path] = None,
 ) -> list[BarData]:
     """Detect 8+ drum/cymbal voices via ADTOF neural + DrumSep 6-stem fusion & quantization.
 
     ``clean_drums``: the drum stems come from an isolated drum recording instead of separating the mix.
+    ``mix_audio``: the unseparated song; ADTOF on it is a second opinion for separated (non-clean) stems.
     """
     active_intervals = [
         (max(0.0, b["start_sec"] - 0.04), b["end_sec"] + 0.04)
@@ -2825,6 +2884,8 @@ def transcribe_drums(
     adtof_out = run_adtof_on_drums(stems["drums"]) if "drums" in stems else None
     adtof_hits = adtof_out.peaks if adtof_out is not None else None
     ev = _Evidence(adtof_out.act if adtof_out is not None else None)
+    mix_out = run_adtof_on_mix(mix_audio) if (mix_audio is not None and not clean_drums and adtof_out is not None) else None
+    ev_mix = _Evidence(mix_out.act) if mix_out is not None else None
 
     if models_used_out is not None:
         models_used_out["drum_transcriber"] = (
@@ -2971,6 +3032,7 @@ def transcribe_drums(
         active_intervals,
         ev,
         SR_ANALYSIS,
+        ev_mix=ev_mix,
     )
     all_hits.extend(kick_hits)
     _phase_align_grid(bar_frames, kick_times + [h.time_sec for h in snare_hits if h.voice in ("SD", "SR")])
@@ -2989,6 +3051,9 @@ def transcribe_drums(
         ev,
         SR_ANALYSIS,
     )
+    if ev_mix is not None:
+        tom_hits, mix_snares = _reroute_mix_snares(tom_hits, snare_times, ev_mix)
+        all_hits.extend(mix_snares)
     all_hits.extend(tom_hits)
 
     # 4. Cymbals (Crash, Ride, Hi-Hat)
@@ -3018,6 +3083,8 @@ def transcribe_drums(
         SR_ANALYSIS,
         clean_drums=clean_drums,
     )
+    if ev_mix is not None:
+        cymbal_hits = _promote_mix_crashes(cymbal_hits, ev_mix, audio, SR_ANALYSIS)
     all_hits.extend(cymbal_hits)
 
     if progress_cb:

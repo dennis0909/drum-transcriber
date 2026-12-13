@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 ADTOF_CLASS_ORDER: tuple[str, ...] = ("kick", "snare", "toms", "hh", "cymbals")
 ADTOF_FPS = 100
 ACT_CACHE_NAME = "adtof_act.npz"
+MIX_ACT_CACHE_NAME = "adtof_act_mix.npz"
 ACT_CACHE_VERSION = 1
 
 DEFAULT_THRESHOLDS: dict[str, float] = {
@@ -87,8 +88,8 @@ def _source_signature(path: Path) -> tuple[int, int]:
     return int(st.st_size), int(st.st_mtime_ns)
 
 
-def _load_cached_act(drums_path: Path) -> Optional[np.ndarray]:
-    cache_path = drums_path.with_name(ACT_CACHE_NAME)
+def _load_cached_act(drums_path: Path, cache_name: str = ACT_CACHE_NAME) -> Optional[np.ndarray]:
+    cache_path = drums_path.with_name(cache_name)
     if not cache_path.exists():
         return None
     try:
@@ -106,11 +107,11 @@ def _load_cached_act(drums_path: Path) -> Optional[np.ndarray]:
         return None
 
 
-def _save_cached_act(drums_path: Path, act: np.ndarray) -> None:
+def _save_cached_act(drums_path: Path, act: np.ndarray, cache_name: str = ACT_CACHE_NAME) -> None:
     size, mtime_ns = _source_signature(drums_path)
     try:
         np.savez(
-            drums_path.with_name(ACT_CACHE_NAME),
+            drums_path.with_name(cache_name),
             act=act.astype(np.float32),
             version=ACT_CACHE_VERSION,
             src_size=size,
@@ -125,6 +126,7 @@ def run_adtof_on_drums(
     thresholds: Optional[dict[str, float]] = None,
     device: str = "auto",
     use_cache: bool = True,
+    cache_name: str = ACT_CACHE_NAME,
 ) -> Optional[AdtofOutput]:
     """Run ADTOF FrameRNN on an isolated drums stem and return per-class peaks plus frame activations.
 
@@ -147,7 +149,7 @@ def run_adtof_on_drums(
     if thresholds:
         thresh_map.update(thresholds)
 
-    act = _load_cached_act(drums_path) if use_cache else None
+    act = _load_cached_act(drums_path, cache_name) if use_cache else None
     if act is not None:
         return AdtofOutput(peaks=_pick_peaks(adtof, act, thresh_map), act=act)
 
@@ -187,7 +189,7 @@ def run_adtof_on_drums(
             act = model(x).detach().cpu().numpy()[0].astype(np.float32)  # [T, 5]
 
         if use_cache:
-            _save_cached_act(drums_path, act)
+            _save_cached_act(drums_path, act, cache_name)
         return AdtofOutput(peaks=_pick_peaks(adtof, act, thresh_map), act=act)
     except Exception as exc:
         logger.warning("ADTOF inference failed, falling back to DSP (%s)", exc, exc_info=True)
@@ -200,3 +202,8 @@ def run_adtof_on_drums(
                 torch.mps.empty_cache()
         except Exception:
             pass
+
+
+def run_adtof_on_mix(mix_audio: Path) -> Optional[AdtofOutput]:
+    """ADTOF on the unseparated song: independent of Demucs/DrumSep artifacts, so it can veto stem-only hits."""
+    return run_adtof_on_drums(mix_audio, cache_name=MIX_ACT_CACHE_NAME)
