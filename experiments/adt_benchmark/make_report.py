@@ -13,6 +13,7 @@ R = json.loads((HERE / "out/results.json").read_text(encoding="utf-8"))
 META = json.loads((HERE / "out/modes_meta.json").read_text(encoding="utf-8"))
 DMETA = json.loads((HERE / "out/adtstr_meta.json").read_text(encoding="utf-8"))
 VIS = json.loads((HERE / "out/sample_visual_summary.json").read_text(encoding="utf-8"))
+VER = json.loads((HERE / "out/versions.json").read_text(encoding="utf-8"))
 C5 = ["kick", "snare", "tom", "hat", "cymbal"]
 NAMES = {"A": "A fusion（現有）", "B": "B ADTOF×混音", "C": "C ADTOF×Demucs 鼓軌（官方門檻）",
          "Cp": "Cp ADTOF×鼓軌（專案門檻＋去重，fusion 的輸入）", "D_stem": "D ADT_STR τ0.8×鼓軌",
@@ -41,6 +42,22 @@ def ref_table(song, ref):
     for m, d in R[song]["vs_ref"][ref].items():
         f5 = np.mean([d[c][2] for c in C5])
         rows.append(f"| {NAMES[m]} | " + " | ".join(f"{d[c][0]:.2f}/{d[c][1]:.2f}/{d[c][2]:.2f}" for c in C5 + ["metal"]) + f" | {f5:.3f} |")
+    return "\n".join(rows)
+
+
+def version_table():
+    rows = ["| 版本（備份時間） | rev | 音數 | macro-F1(5類) | macro-F1(hat+鈸合併) | kick P/R | snare P/R | tom P/R | hat P/R | cymbal P/R |",
+            "|---|---|---:|---:|---:|---|---|---|---|---|"]
+    keep = []
+    for x in VER["xiangyang_vs_R"]:
+        sig = (x["macro5"], x["kick"], x["snare"], x["tom"], x["hat"], x["cymbal"])
+        if not keep or sig != keep[-1][1] or x["when"] == "current":
+            keep.append((x, sig))
+    for x, _ in keep:
+        rows.append(f"| {x['when']} | {x['rev']} | {x['n']} | {x['macro5']:.3f} | {x['macro4_metal']:.3f} | " +
+                    " | ".join(f"{x[c][0]:.2f}/{x[c][1]:.2f}" for c in ("kick", "snare", "tom", "hat", "cymbal")) + " |")
+    rows.append("")
+    rows.append("（與前一列完全相同的版本省略；全部 17 個版本見 `out/versions.json`。）")
     return "\n".join(rows)
 
 
@@ -317,6 +334,20 @@ md = f"""# 鼓採譜 pipeline 實測比較：ADTOF 直跑 vs 現有 fusion vs AD
 5. **裝飾音記譜：** 原始鼓軌上的 55 組裝飾音或 flam 目前都被合併成一顆。要不要用倚音記號呈現，是記譜決策，不是偵測問題。
 6. **不整合 ADT_STR / MuScriptor。**
 
+## 7. 歷次改版的準確度（xiangyang 混音版 vs R；`versions.py` → `out/versions.json`）
+
+每次重新產生譜時，系統都會留下舊版備份（`data/projects|benchmarks/xiangyang-sen/backups/`）。這裡把每一版拿來和同一份 R 比，只看有鼓的小節。
+
+{version_table()}
+
+- **12/10 改版有提升：**
+  - macro-F1（5 類）從 {VER['xiangyang_vs_R'][0]['macro5']:.3f} 升到 {VER['xiangyang_vs_R'][-1]['macro5']:.3f}。
+  - 主要來自鈸的精確率（0.16→0.45）和 hat 的召回（0.63→0.76）；小鼓、桶鼓的精確率各 +2、+4pp；大鼓精確率 −1pp、召回 −1pp。
+- **偵測本身沒有變：** hat 和鈸合併成一類後，macro-F1（4 類）一直是 0.81。也就是說，改善的是「把對的音分到對的類別」，不是多抓到或少抓錯。
+- **12/11 之後的改動，對混音版幾乎沒有影響：** 那些改動針對的是原始鼓軌模式、雙踏（已撤回）、Crash 延音（只在原始鼓軌模式）、其他歌的 HH 型 Crash。
+- **偏差：** R 是 ADTOF 跑原始鼓軌，而 12/10 改版的鈸門檻正好是用這首歌的原始鼓軌驗證的。所以鈸的進步幅度在這首歌上偏樂觀，換一首歌未必一樣大。
+- **link-song：** 只能和 ADTOF 跑鼓軌（C）比一致度。從原始版到現在，macro 一致度從 {VER['linksong_vs_C_agreement'][0]['macro5']:.3f} 到 {VER['linksong_vs_C_agreement'][-1]['macro5']:.3f}；那次改版把「哪一類鼓」交給 ADTOF 決定，一致度變高是必然的，**不能當成變準的證據**。
+
 ## 附錄：重跑方式
 
 ```bash
@@ -324,6 +355,7 @@ cd experiments/adt_benchmark
 PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python run_modes.py      # A/B/C/Cp/R（B 約 5 秒/首）
 PYTORCH_ENABLE_MPS_FALLBACK=1 HF_HOME=$PWD/hf_cache .venv-adtstr/bin/python run_adtstr.py   # D（需先建 .venv-adtstr 與下載權重到 vendor/）
 PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python analyze.py
+PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python versions.py
 ../../backend/.venv/bin/python sample_sheets.py
 PYTORCH_ENABLE_MPS_FALLBACK=1 ../../backend/.venv/bin/python render_ab.py
 ../../backend/.venv/bin/python make_report.py
