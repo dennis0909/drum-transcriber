@@ -222,23 +222,31 @@ def mask_colored_overlays(
     return gray, mask
 
 
-def _find_1d_peaks_subpixel(arr: np.ndarray, min_val: float, min_dist: int) -> list[tuple[float, float]]:
-    """Return list of (subpixel_index, peak_value) for local maxima above min_val."""
+def _find_1d_peaks_subpixel(
+    arr: np.ndarray,
+    min_val: float,
+    min_dist: int,
+    weight_arr: np.ndarray | None = None,
+) -> list[tuple[float, float]]:
+    """Return list of (subpixel_index, peak_value) for local maxima above min_val.
+
+    When weight_arr (e.g. continuous row contrast) is given, subpixel centroids are
+    weighted by weight_arr instead of the binary projection arr so 2-px antialiased
+    staff lines do not saturate to flat-top .5 centroids.
+    """
     n = len(arr)
-    # Identify connected regions above min_val, then find local maxima within them
+    w_src = weight_arr if weight_arr is not None else arr
+    # Identify local maxima above min_val (breaking flat-top ties with w_src)
     raw_peaks: list[int] = []
     for y in range(1, n - 1):
         if arr[y] >= min_val and arr[y] >= arr[y - 1] and arr[y] >= arr[y + 1]:
             if arr[y] > arr[y - 1] or arr[y] > arr[y + 1]:
                 raw_peaks.append(y)
-            elif arr[y] == arr[y - 1] and (not raw_peaks or raw_peaks[-1] < y - 1):
-                # plateau start
+            elif w_src[y] >= w_src[y - 1] and w_src[y] >= w_src[y + 1]:
                 raw_peaks.append(y)
 
-    # Greedy merge / non-maximum suppression within min_dist
-    merged: list[tuple[float, float]] = []
-    # Sort descending by value to pick true local maxima first
-    order = sorted(raw_peaks, key=lambda idx: float(arr[idx]), reverse=True)
+    # Greedy non-maximum suppression within min_dist (prioritize stronger peak & contrast)
+    order = sorted(raw_peaks, key=lambda idx: (float(arr[idx]), float(w_src[idx])), reverse=True)
     taken = np.zeros(n, dtype=bool)
     chosen: list[int] = []
     for idx in order:
@@ -250,14 +258,21 @@ def _find_1d_peaks_subpixel(arr: np.ndarray, min_val: float, min_dist: int) -> l
         chosen.append(idx)
     chosen.sort()
 
+    merged: list[tuple[float, float]] = []
     for idx in chosen:
-        # Sub-pixel centroid over immediate ±1 window where arr > 0.5 * arr[idx]
-        lo = max(0, idx - 1)
-        hi = min(n, idx + 2)
-        w = np.maximum(arr[lo:hi] - min_val * 0.5, 0.0)
+        # Refine center row within ±1 to the local contrast peak, then compute weighted centroid
+        lo0 = max(0, idx - 1)
+        hi0 = min(n, idx + 2)
+        c_idx = lo0 + int(np.argmax(w_src[lo0:hi0]))
+        lo = max(0, c_idx - 1)
+        hi = min(n, c_idx + 2)
+        if weight_arr is not None:
+            w = np.maximum(weight_arr[lo:hi], 0.0)
+        else:
+            w = np.maximum(arr[lo:hi] - min_val * 0.5, 0.0)
         ys = np.arange(lo, hi, dtype=np.float64)
         total = float(w.sum())
-        cy = float((ys * w).sum() / total) if total > 0 else float(idx)
+        cy = float((ys * w).sum() / total) if total > 0 else float(c_idx)
         merged.append((cy, float(arr[idx])))
     return merged
 
@@ -319,10 +334,11 @@ def detect_staff_in_frame(
     min_delta = np.maximum(10.0, 0.045 * bg.astype(np.float32))
     is_dark = (bg >= 170) & (delta >= min_delta)
 
-    # Row-wise dark pixel projection
+    # Row-wise dark pixel projection and continuous contrast profile for subpixel centroids
     proj = np.mean(is_dark, axis=1)
+    row_contrast = np.mean(np.maximum(delta, 0).astype(np.float32) * is_dark, axis=1)
 
-    peaks = _find_1d_peaks_subpixel(proj, min_val=0.25, min_dist=min_dist)
+    peaks = _find_1d_peaks_subpixel(proj, min_val=0.25, min_dist=min_dist, weight_arr=row_contrast)
     if len(peaks) < 5:
         return None
 
