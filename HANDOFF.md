@@ -19,7 +19,7 @@
 - **常駐背景服務 (LaunchAgent)**：
   - 設定檔：`/Users/po-chengchan/Library/LaunchAgents/com.dennis.drum-transcriber.plist`
   - Label：`com.dennis.drum-transcriber`（執行 `backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000`，自動帶 `PYTORCH_ENABLE_MPS_FALLBACK=1`）
-  - 重載服務：`launchctl kickstart -k gui/$(id -u)/com.dennis.drum-transcriber`（會清空記憶體中的任務清單；先確認 `/api/jobs` 沒有 running）
+  - 重載服務：`launchctl kickstart -k gui/$(id -u)/com.dennis.drum-transcriber`（任務佇列已持久化：重啟後排隊中的歌會自動重排、執行中的那首從頭再跑（沿用已有的分軌）；仍建議先確認 `/api/jobs` 沒有 running）
   - 查看 Log：`/tmp/drum-transcriber.log` 與 `/tmp/drum-transcriber.err`
   - **注意**：服務程序啟動時就載入 pipeline 模組；改了 Stage 2/3 程式碼後若不重載，線上新分析仍跑舊程式。
 
@@ -48,8 +48,11 @@ drum-transcriber/
 │   │   ├── cli.py                     # CLI 工具 (analyze / re-export)
 │   │   ├── models/score.py            # ScoreDocument Pydantic v2 單一真實來源架構
 │   │   ├── api/
-│   │   │   ├── jobs.py                # 上傳 / URL 匯入與 SSE 進度串流 (/api/jobs/*)
-│   │   │   ├── job_manager.py         # max_workers=1 單工背景執行緒池（避免 16GB MPS OOM）
+│   │   │   ├── jobs.py                # 上傳 / URL / 批次匯入、取消、孤兒專案與 SSE 進度串流 (/api/jobs/*)
+│   │   │   ├── job_manager.py         # max_workers=1 單工背景執行緒池（避免 16GB MPS OOM）、佇列持久化與啟動還原、重工作鎖
+│   │   │   ├── job_store.py           # 佇列檔 data/jobs/queue.json 的原子寫入／讀取（完成的任務只留最新 300 筆）
+│   │   │   ├── heavy_lock.py          # data/.heavy_work.lock 的 flock 封裝（跨程序共用）
+│   │   │   ├── ingest_guard.py        # 重複偵測（音檔 sha1、規格化網址）與孤兒專案掃描
 │   │   │   ├── library.py             # 播放清單 / 群組與曲譜自訂排序 API (/api/library/*)
 │   │   │   ├── library_store.py       # _library.json 讀寫；VALID_SONG_ID_RE（接受中文等 Unicode 字元）
 │   │   │   └── songs.py               # 曲庫、讀寫鼓譜（含 corrections.jsonl）、鼓組、波形、串流與匯出
@@ -70,7 +73,7 @@ drum-transcriber/
 │   │   └── diag_report.py             # 證據報告（量測基準；--library 改曲庫）
 │   └── tests/
 │       ├── test_benchmark.py          # 4 首基準曲 + 證據式回歸 + 獨立鼓軌參考答案（25 cases）
-│       ├── test_api.py                # FastAPI 整合測試（11 cases，含修正紀錄、中文 song_id、鼓軌對齊與端點）
+│       ├── test_api.py                # FastAPI 整合測試（21 cases，含修正紀錄、中文 song_id、鼓軌對齊與端點、批次匯入／佇列持久化／重工作鎖）
 │       └── fixtures/xiangyang_drum_track_reference.json  # 《向陽 x 森》獨立鼓軌的高信心事件（參考答案）
 └── frontend/
     ├── package.json                   # React 19 + Vite 6 + TypeScript + Tailwind v4
@@ -86,7 +89,8 @@ drum-transcriber/
             ├── BarEditorDrawer.tsx    # 停靠式小節編輯器（連音轉換、複製貼上、復原、暫存修改）
             ├── StructureTimeline.tsx  # 細結構條（段落、波形、BPM、待覆核 ◀ ▶）
             ├── SongLibrary.tsx        # 曲庫側欄 / 手機抽屜
-            └── IngestPanel.tsx        # 本機上傳 / URL 貼上 + BPM 提示 + SSE 即時進度條
+            ├── IngestPanel.tsx        # 多檔拖曳／複選 + 多行網址 + 每首可改名 + 整批 BPM 提示
+            └── BatchQueue.tsx         # 批次佇列：每首狀態／進度、取消排隊中、被擋下的項目與原因、開啟鼓譜（SSE 最多 4 條，其餘輪詢）
 ```
 
 ---
@@ -150,7 +154,11 @@ drum-transcriber/
 - **meta.models_used**：`drum_transcriber`、`pipeline_rev`（Stage 2/3 + ADTOF adapter 原始碼雜湊，用來偵測過期的轉譜）。新譜蓋的是 `LOADED_PIPELINE_REV`（服務啟動時載入的程式），不是磁碟上的最新原始碼；改了 Stage 2/3 沒重啟服務，新上傳的譜會被測試標成過期。
 - **關鍵 API 端點**：
   - `GET /api/health` → `{"status": "ok", "mps": true}`
-  - `POST /api/jobs/upload` / `POST /api/jobs/url` → 建立分析任務，`GET /api/jobs/{job_id}/events` (SSE)
+  - `POST /api/jobs/upload` / `POST /api/jobs/url` → 建立單首分析任務（行為不變、不做重複檢查），`GET /api/jobs/{job_id}/events` (SSE)
+  - `POST /api/jobs/batch`（multipart：`files` 多檔、`urls` 每行一個網址、`bpm_hint`、`allow_duplicates`、選填 `file_titles`＝與 files 對齊的 JSON 陣列、`url_titles`＝`{網址: 名稱}` JSON）→ `{batch_id, accepted:[JobState], rejected:[{name, reason, existing_project_id?}]}`。每首各成一個一般任務、依序進同一個單工佇列；壞項目（副檔名不符、檔案過小、網址無效、同批重複）只進 `rejected`，不影響其他項目；完全沒有檔案與網址才回 400。重複檢查（預設開啟）：音檔 sha1 對「已有 score.json 或佇列中」專案的 source.*（雜湊快取在專案目錄 `source.sha1.json`）、網址規格化後（YouTube 只比影片 ID）對專案目錄 `source_url.json`；之前匯入、沒存網址的舊歌無法比對。`allow_duplicates=true` 略過。
+  - `GET /api/jobs?batch_id=…` → 該批次的任務；`JobState` 多了 `batch_id`、`queue_position`（排隊中才有，1 = 下一首）、`waiting_for_lock`，`status` 多了 `cancelled`。
+  - `POST /api/jobs/{job_id}/cancel` → 只能取消排隊中的任務（執行中回 409、不存在 404）；該任務自己建的專案目錄若只有 `source.*`／`source_url.json`／`source.sha1.json`（沒有 score.json）會一併刪除。
+  - `GET /api/jobs/orphans` → `{orphan_projects:[{project_id, source_file, size_bytes, modified_at}]}`：有 source.* 但沒有 score.json、也沒有排隊／執行中任務的專案目錄（例如當機遺留）。只回報、**不會自動刪除**。`/jobs/batch`、`/jobs/orphans` 等固定路徑必須註冊在 `/jobs/{job_id}` 之前。
   - `GET /api/songs` / `GET /api/songs/{song_id}` / `DELETE /api/songs/{song_id}`（song_id 可含中文，例：`向陽-x-森-drum`）
   - `GET /api/songs/drum-kits`（**必須註冊於 `/{song_id}` 之前**）
   - `POST /api/songs/{song_id}/kit` (Body: `{"drum_kit": "<kit_id>"}`) → 重算 Stage 4
@@ -162,6 +170,12 @@ drum-transcriber/
   - `GET /api/songs/{song_id}/media/custom_mix?mix=original:0.78:-0.85,synth:0.95:0.85` → 依自訂混音（音軌:音量:聲像，聲像公式同 Web Audio StereoPannerNode）由 ffmpeg 混成一軌 mp3，快取為 `exports/mix_<hash>.mp3`（每首保留最新 4 個），供慢速播放用。
   - `POST /api/songs/{song_id}/stems-pack` → JobState（`source_type: "stems_pack"`）：第一次會用 htdemucs_6s（`stage1_separate.split_instruments`，約 40 秒，權重在 `model_cache/`）把吉他/貝斯/人聲/鋼琴/其他分到 `stems/instruments/`，再由 `stems_pack.build_stems_pack` 打包 `exports/stems_pack.zip`（不壓縮，約 0.5GB/首）；`GET .../exports/stems_pack?download=1` 下載。內容：01_drums（掛鼓軌時是原始鼓軌）、02–06 樂器、07 無鼓伴奏、08 採譜合成鼓、09 節拍器（`exports/metronome_click.wav`，AI 拍點上的四分音符、第 1 拍重音，score.json 更新後重產）、drum_parts/ 6 軌，全部從第 0 秒逐點對齊。
   - `GET/POST /api/songs/{song_id}/instruments` → 是否已分離 / 只分離樂器（`source_type: "instruments"`）；`GET /media/{guitar|bass|vocals|piano|other}` 串流，也可用在 `custom_mix`。
+
+### 任務佇列持久化與重工作鎖（2026-12-14）
+- **佇列檔**：`data/jobs/queue.json`（`DRUM_DATA_DIR` 可改資料根目錄；測試一律指到 tmp）。每筆含 JobState 與來源參數（音檔路徑或網址、標題、bpm_hint、批次 ID）；狀態改變時立即原子寫入（tmp + `os.replace`），純進度更新最多每 2 秒寫一次。
+- **啟動還原**：`app.main` 的 lifespan 呼叫 `job_manager.recover()`（TestClient 不進 `with` 就不會觸發，import 本身也不會）：`queued` / `running` 依建立時間重新排入，執行中的從頭再跑（pipeline 會沿用現有分軌）；來源檔已不在的標成 `error`。完成／失敗／取消的紀錄保留供批次畫面查看。
+- **重工作鎖**：每個任務在進入 Stage 1 之前（網址任務在 Stage 0 下載之後、鼓軌／樂器分離／分軌包任務在動作開始前）對 `data/.heavy_work.lock` 取 `fcntl.flock(LOCK_EX)`，取不到就阻塞並把任務標成 `waiting_for_lock`、訊息「等待另一個分析完成...」，結束（含出錯）時釋放。**任何在 app 之外跑 pipeline 的工具（例如 `experiments/closed_loop`）都要對同一個檔案取同樣的排他鎖**，否則兩個 pipeline 會同時吃光 16GB。
+- 取消只作用於排隊中；執行中的任務不會被中斷。
 
 ---
 
@@ -175,7 +189,7 @@ drum-transcriber/
 - **獨立鼓軌參考答案**：使用者上傳的 `向陽-x-森-drum`（《向陽 x 森(Drum)》）是同一次錄音的原始鼓軌（比混音早 23ms），曲庫的《向陽 x 森》已掛上它採譜（精確率/召回：大鼓 0.89/0.98、小鼓 0.91/0.99、桶鼓 0.62/0.87、HH 0.51/0.96、Crash 0.35/1.00；參考答案只收高信心事件，精確率是下限）。其高信心 ADTOF 事件已存成 `backend/tests/fixtures/xiangyang_drum_track_reference.json`，`test_xiangyang_matches_isolated_drum_track` 以此量原曲轉譜的各聲部精確率/召回率（2026-12-10：大鼓 0.87/0.95、小鼓 0.91/0.97、桶鼓 0.61/0.73、HH 召回 0.93、Crash 0.44/0.50；舊版 Crash 為 0.15/0.43）。
 
 ### 常用指令（皆在 `backend/` 下）
-- **後端測試（36 項）**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/pytest tests/test_benchmark.py tests/test_api.py -v`
+- **後端測試（48 項）**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/pytest tests/test_benchmark.py tests/test_api.py -v`
 - **改了 Stage 2/3 之後必做**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/python -m tools.regen_benchmarks`（約 2 分鐘；`test_benchmarks_match_current_pipeline_revision` 會擋下過期輸出）
 - **重產曲庫歌曲**：`... -m tools.regen_benchmarks --library <song_id> [...]`（先備份到 `<project>/backups/`；掛了鼓軌的歌會沿用鼓軌）
 - **證據報告**：`PYTORCH_ENABLE_MPS_FALLBACK=1 .venv/bin/python -m tools.diag_report [--library] [<song_id> ...]`
