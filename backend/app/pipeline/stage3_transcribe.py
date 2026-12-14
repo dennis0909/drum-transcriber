@@ -46,6 +46,14 @@ MIX_CRASH_MIN_STEM_DB = -18.0
 # a strong mix tom activation and fail the ratio.
 MIX_SNARE_MIN_SD = 0.30
 MIX_SNARE_OVER_TT = 2.0
+# Floor-tom resonance bleed into kick.wav lacks the 1.5-8 kHz beater click of a real kick.
+# Compared against the song's own high-confidence non-tom kicks, false kicks on floor toms sit >=10 dB
+# lower in click energy while real BD+Tom unisons stay within ~3 dB (4-song ref: 33 FP vetoed vs 2 TP).
+KICK_TOM_BLEED_MIN_TT = 0.35
+KICK_TOM_BLEED_MAX_BD = 0.70
+KICK_TOM_BLEED_MIN_TOM_RATIO = 0.20
+KICK_TOM_BLEED_CLICK_DROP_DB = 10.0
+KICK_TOM_BLEED_MIN_REF_KICKS = 10
 # Stem routing errors: MDX23C sometimes puts rack toms in the snare stem; ADTOF decides the family.
 TOM_REROUTE_MIN_TT = 0.40
 TOM_REROUTE_TT_OVER_SD = 1.5
@@ -1242,7 +1250,30 @@ def _fuse_kick_hits(
                     raw_cands.append((t, pk, rw, 0.88, False))
 
         kick_med = float(np.median([c[2] for c in raw_cands])) if raw_cands else 0.05
+        # Song-relative beater-click baseline from confident non-tom kicks
+        base_click_db: Optional[float] = None
+        if ev.available:
+            clean_clicks = [
+                float(20.0 * np.log10(_window_rms(y_kick_click, sr, t_c, 5.0, 25.0) + 1e-9))
+                for t_c, _, _, _, _ in raw_cands
+                if ev.at(t_c, "BD") >= 0.60 and ev.at(t_c, "TT") < 0.10
+            ]
+            if len(clean_clicks) >= KICK_TOM_BLEED_MIN_REF_KICKS:
+                base_click_db = float(np.median(clean_clicks))
+
         for t, pk, rw, conf, strong_adtof in raw_cands:
+            if base_click_db is not None:
+                a_tt = ev.at(t, "TT")
+                a_bd = ev.at(t, "BD")
+                if a_tt >= KICK_TOM_BLEED_MIN_TT and a_bd < KICK_TOM_BLEED_MAX_BD:
+                    tom_rms = _window_rms(audio["toms"], sr, t, 5.0, 35.0)
+                    kick_rms = max(_window_rms(audio["kick"], sr, t, 5.0, 35.0), 1e-6)
+                    click_db = float(20.0 * np.log10(_window_rms(y_kick_click, sr, t, 5.0, 25.0) + 1e-9))
+                    if (
+                        tom_rms >= KICK_TOM_BLEED_MIN_TOM_RATIO * kick_rms
+                        and click_db <= base_click_db - KICK_TOM_BLEED_CLICK_DROP_DB
+                    ):
+                        continue
             if _has_concurrent_hit(t, snare_times, 0.022):
                 snare_rms_at_t = _window_rms(audio["snare"], sr, t, 5.0, 28.0)
                 sub_e = _window_rms(y_kick_sub, sr, t, 5.0, 35.0)
@@ -1602,6 +1633,16 @@ def _fuse_cymbal_hits(
         bar_ride_hh_ratios[bi] = rd_rms_b / max(hh_rms_b, 1e-9)
 
     p82_hc_db = float(np.percentile(list(bar_hc_dbs.values()), 82)) if len(bar_hc_dbs) >= 8 else 0.0
+    # Song-relative baseline for hi-hat -> ride stem bleed (guards against codec/kit bleed shifting ride/hh up).
+    # Capped at 0.35 so genuinely ride-heavy songs (median bar rd/hh >> 0.35) are not over-gated.
+    song_ride_bleed_base = (
+        min(float(np.median(list(bar_ride_hh_ratios.values()))), 0.35)
+        if bar_ride_hh_ratios
+        else 0.0
+    )
+    ride_bar_ratio_thr = max(0.32, 2.5 * song_ride_bleed_base)
+    ride_hit_ratio_thr = max(0.30, 2.0 * song_ride_bleed_base)
+    ride_dom_ratio_thr = max(1.60, 6.0 * song_ride_bleed_base)
 
     def _in_rc_interval(ts: float) -> bool:
         return any((a - 0.02) <= ts <= (b_end + 0.02) for a, b_end in rc_intervals)
@@ -1925,18 +1966,21 @@ def _fuse_cymbal_hits(
             song_has_ride
             and not bar_is_offbeat.get(bi, False)
             and bar_ride_dbs.get(bi, -80.0) >= ride_floor_db
-            and bar_ride_hh_ratios.get(bi, 0.0) >= 0.28
+            and bar_ride_hh_ratios.get(bi, 0.0) >= ride_bar_ratio_thr
         )
         is_rd_dominant = (
             song_has_ride
             and rd_db >= ride_floor_db
-            and rd_rms >= 0.65 * max(cr_rms, hh_rms)
             and rd_rms > 0.55 * cr_rms
+            and (
+                (ev.at(t, "CY") >= 0.15 and rd_rms >= 0.85 * max(cr_rms, hh_rms))
+                or rd_rms >= ride_dom_ratio_thr * max(cr_rms, hh_rms)
+            )
         )
         is_rd_bar_cand = (
             song_has_ride
             and in_ride_bar
-            and rd_rms >= 0.22 * hh_rms
+            and rd_rms >= ride_hit_ratio_thr * hh_rms
             and cr_rms < 1.35 * max(rd_rms, hh_rms)
         )
         if is_rd_dominant or is_rd_bar_cand:
@@ -2055,14 +2099,15 @@ def _fuse_cymbal_hits(
             rd_db = float(20.0 * np.log10(rw + 1e-9))
             is_ride_bar = (
                 bar_ride_dbs.get(bi_rd, -80.0) >= ride_floor_db + 1.0
-                and bar_ride_hh_ratios.get(bi_rd, 0.0) >= 0.32
+                and bar_ride_hh_ratios.get(bi_rd, 0.0) >= ride_bar_ratio_thr
             )
             if (
-                rd_db >= ride_floor_db + 2.0
+                ev.cym(t) >= RESCUE_MIN_ACT["CYM"]
+                and rd_db >= ride_floor_db + 2.0
                 and rd_att >= 1.35 * max(rd_pre, 1e-4)
                 and (
-                    (is_ride_bar and rw >= 0.75 * max(hh_rms, cr_rms))
-                    or rw >= 1.15 * max(hh_rms, cr_rms)
+                    (is_ride_bar and rw >= max(0.75, ride_hit_ratio_thr) * max(hh_rms, cr_rms))
+                    or rw >= ride_dom_ratio_thr * max(hh_rms, cr_rms)
                 )
             ):
                 out.append(RawHit("ride", _classify_ride(audio["ride"], sr, t), t, pk, rw, _scale_velocity(pk, ride_p90, 68, 118), confidence=0.84))
