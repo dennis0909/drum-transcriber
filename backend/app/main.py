@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
@@ -13,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api.job_manager import job_manager
 from app.api.jobs import router as jobs_router
 from app.api.library import router as library_router
 from app.api.songs import router as songs_router
@@ -20,9 +23,21 @@ from app.pipeline.orchestrator import PROJECT_ROOT
 
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    try:
+        n = job_manager.recover()
+        if n:
+            logging.getLogger(__name__).info("Re-enqueued %d unfinished job(s) from the persisted queue", n)
+    except Exception:
+        logging.getLogger(__name__).exception("Job queue recovery failed")
+    yield
+
+
 app = FastAPI(
     title="Drum Transcriber Studio API",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(

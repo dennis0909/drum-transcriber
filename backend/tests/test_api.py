@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import soundfile as sf
@@ -13,6 +17,9 @@ import soundfile as sf
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.heavy_lock import HeavyWorkLock
+from app.api.ingest_guard import canonical_url
+from app.api.job_manager import JobManager
 from app.main import app
 from app.models.score import HitEvent, ScoreDocument
 from app.pipeline.drum_track import detach_drum_track, estimate_alignment, source_is_drums_only
@@ -25,9 +32,11 @@ REAL_PROJECT = BENCHMARKS_ROOT / "xiangyang-sen"
 
 
 @pytest.fixture(autouse=True)
-def _serve_benchmark_projects(monkeypatch: pytest.MonkeyPatch) -> None:
+def _serve_benchmark_projects(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # Read the frozen benchmark copies, never the user's live library (tests needing a writable root override this).
     monkeypatch.setenv("DRUM_PROJECTS_DIR", str(BENCHMARKS_ROOT))
+    # The job queue file and heavy-work lock live under the data dir: never touch the real one from tests.
+    monkeypatch.setenv("DRUM_DATA_DIR", str(tmp_path / "_data"))
 
 
 def test_health() -> None:
@@ -293,3 +302,227 @@ def test_drum_track_endpoints_validate(tmp_path: Path, monkeypatch: pytest.Monke
     assert bad.status_code == 400
     assert client.delete("/api/songs/tmp-drum-track/drum-track").status_code == 400
     assert client.post("/api/songs/missing-song/drum-track", files={"file": ("d.wav", b"x", "audio/wav")}).status_code == 404
+
+
+# ---------------------------------------------------------------- batch ingestion
+
+
+def _wav_bytes(seed: int, seconds: float = 0.5) -> bytes:
+    rng = np.random.default_rng(seed)
+    buf = io.BytesIO()
+    sf.write(buf, rng.uniform(-0.3, 0.3, int(8000 * seconds)).astype("float32"), 8000, format="WAV")
+    return buf.getvalue()
+
+
+def _wait(predicate, timeout: float = 10.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.02)
+    raise AssertionError("condition not reached in time")
+
+
+@pytest.fixture
+def batch_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Fresh JobManager with a fake pipeline (no Demucs). The first pipeline run blocks on `gate`."""
+    projects, data = tmp_path / "projects", tmp_path / "data"
+    monkeypatch.setenv("DRUM_PROJECTS_DIR", str(projects))
+    monkeypatch.setenv("DRUM_DATA_DIR", str(data))
+    mgr = JobManager()
+    monkeypatch.setattr("app.api.jobs.job_manager", mgr)
+    gate = threading.Event()
+    runs: list[str] = []
+    mode = {"fail": False}
+
+    def fake_pipeline(audio_path, title=None, project_id=None, bpm_hint=None, projects_root=None, **kw):
+        runs.append(project_id)
+        gate.wait(15)
+        if mode["fail"]:
+            raise RuntimeError("boom")
+        (Path(projects_root) / project_id / "score.json").write_text("{}", encoding="utf-8")
+
+    def fake_ingest(url, target_dir, title_override=None, progress_cb=None):
+        path = Path(target_dir) / "source.mp3"
+        path.write_bytes(b"x" * 2048)
+        return path, title_override or "fetched title"
+
+    monkeypatch.setattr("app.api.job_manager.run_full_pipeline", fake_pipeline)
+    monkeypatch.setattr("app.api.job_manager.ingest_audio_url", fake_ingest)
+    env = SimpleNamespace(mgr=mgr, gate=gate, runs=runs, mode=mode, projects=projects, data=data)
+    yield env
+    gate.set()
+    mgr.shutdown()
+
+
+def _post_batch(files=(), urls="", **data):
+    parts = [("files", (name, content, "audio/wav")) for name, content in files]
+    return client.post("/api/jobs/batch", files=parts or None, data={"urls": urls, **data})
+
+
+def test_batch_accepts_valid_and_rejects_bad_items(batch_env) -> None:
+    res = _post_batch(
+        files=[("a.wav", _wav_bytes(1)), ("b.wav", _wav_bytes(2)), ("notes.txt", b"hello" * 400)],
+        urls="\n\nftp://example.com/x\n",
+        bpm_hint="2x",
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["accepted"]) == 2
+    assert len(body["rejected"]) == 2
+    assert {r["name"] for r in body["rejected"]} == {"notes.txt", "ftp://example.com/x"}
+    assert all(j["batch_id"] == body["batch_id"] for j in body["accepted"])
+    assert {j["title"] for j in body["accepted"]} == {"a", "b"}
+
+    listed = client.get(f"/api/jobs?batch_id={body['batch_id']}").json()
+    assert len(listed) == 2
+    assert client.get("/api/jobs?batch_id=nope").json() == []
+    # first job is taken by the worker and blocks in the fake pipeline; the other one waits with position 1
+    _wait(lambda: batch_env.mgr.get_job(body["accepted"][0]["job_id"]).status == "running")
+    second = batch_env.mgr.get_job(body["accepted"][1]["job_id"])
+    assert second.status == "queued" and second.queue_position == 1
+    # nothing valid at all is a client error; an empty batch with only bad items is still a normal response
+    assert client.post("/api/jobs/batch", data={"urls": "  \n"}).status_code == 400
+
+
+def test_batch_duplicate_guard(batch_env) -> None:
+    wav = _wav_bytes(3)
+    first = _post_batch(files=[("song.wav", wav)], urls="https://youtu.be/abcdefghijk").json()
+    assert len(first["accepted"]) == 2
+
+    again = _post_batch(
+        files=[("copy-of-song.wav", wav)],
+        urls="https://www.youtube.com/watch?v=abcdefghijk&t=5s\nhttps://youtu.be/zzzzzzzzzzz\nhttps://youtu.be/zzzzzzzzzzz",
+    ).json()
+    reasons = {r["name"]: r for r in again["rejected"]}
+    assert reasons["copy-of-song.wav"]["existing_project_id"] == first["accepted"][0]["project_id"]
+    assert any(r["existing_project_id"] == first["accepted"][1]["project_id"] for r in again["rejected"])
+    assert any("同一批次" in r["reason"] for r in again["rejected"])  # repeated line inside one paste
+    assert [j["source_type"] for j in again["accepted"]] == ["url"]  # only the new link got in
+
+    forced = _post_batch(files=[("copy-of-song.wav", wav)], allow_duplicates="true").json()
+    assert len(forced["accepted"]) == 1 and not forced["rejected"]
+    assert canonical_url("https://youtu.be/abc") == canonical_url("https://m.youtube.com/watch?v=abc&list=x")
+
+
+def test_cancel_queued_job_only(batch_env) -> None:
+    body = _post_batch(files=[("a.wav", _wav_bytes(4)), ("b.wav", _wav_bytes(5)), ("c.wav", _wav_bytes(6))]).json()
+    a, b, c = (j["job_id"] for j in body["accepted"])
+    _wait(lambda: batch_env.mgr.get_job(a).status == "running")
+
+    assert client.post(f"/api/jobs/{a}/cancel").status_code == 409  # running jobs are not killed
+    assert client.post("/api/jobs/missing/cancel").status_code == 404
+    res = client.post(f"/api/jobs/{c}/cancel")
+    assert res.status_code == 200 and res.json()["status"] == "cancelled"
+    assert not (batch_env.projects / body["accepted"][2]["project_id"]).exists()  # its own empty project dir is removed
+    assert batch_env.mgr.get_job(b).queue_position == 1
+
+    batch_env.gate.set()
+    _wait(lambda: batch_env.mgr.get_job(b).status == "done")
+    assert batch_env.mgr.get_job(c).status == "cancelled"
+    assert body["accepted"][2]["project_id"] not in batch_env.runs
+    assert client.post(f"/api/jobs/{b}/cancel").status_code == 409  # finished
+
+
+def test_queue_survives_restart_and_reports_orphans(batch_env) -> None:
+    body = _post_batch(
+        files=[("a.wav", _wav_bytes(7)), ("b.wav", _wav_bytes(8))], urls="https://example.com/track", bpm_hint="1x"
+    ).json()
+    a, b, u = body["accepted"]
+    _wait(lambda: batch_env.mgr.get_job(a["job_id"]).status == "running")
+
+    persisted = json.loads((batch_env.data / "jobs" / "queue.json").read_text(encoding="utf-8"))["jobs"]
+    by_id = {r["job"]["job_id"]: r for r in persisted}
+    assert by_id[b["job_id"]]["payload"]["audio_path"].endswith("source.wav")
+    assert by_id[u["job_id"]]["payload"]["url"] == "https://example.com/track"
+    assert by_id[b["job_id"]]["payload"]["bpm_hint"] == "1x"
+    assert {by_id[x["job_id"]]["job"]["batch_id"] for x in (a, b, u)} == {body["batch_id"]}
+    assert by_id[a["job_id"]]["job"]["status"] == "running" and by_id[b["job_id"]]["job"]["status"] == "queued"
+    snapshot = (batch_env.data / "jobs" / "queue.json").read_text(encoding="utf-8")
+
+    # "crash": let the old manager finish, then put the file back as it was while jobs were unfinished
+    batch_env.gate.set()
+    _wait(lambda: batch_env.mgr.get_job(u["job_id"]).status == "done")
+    batch_env.mgr.shutdown()
+    (batch_env.data / "jobs" / "queue.json").write_text(snapshot, encoding="utf-8")
+    batch_env.runs.clear()
+
+    restarted = JobManager()
+    try:
+        assert restarted.recover() == 3  # the running one restarts from scratch, the queued ones come back in order
+        assert restarted.recover() == 0
+        _wait(lambda: all(restarted.get_job(x["job_id"]).status == "done" for x in (a, b, u)))
+        assert batch_env.runs == [a["project_id"], b["project_id"], u["project_id"]]
+        assert restarted.get_job(u["job_id"]).batch_id == body["batch_id"]
+    finally:
+        restarted.shutdown()
+
+
+def test_recover_marks_jobs_with_missing_inputs_as_error(batch_env) -> None:
+    body = _post_batch(files=[("a.wav", _wav_bytes(9)), ("b.wav", _wav_bytes(10))]).json()
+    a, b = body["accepted"]
+    _wait(lambda: batch_env.mgr.get_job(a["job_id"]).status == "running")
+    snapshot = (batch_env.data / "jobs" / "queue.json").read_text(encoding="utf-8")
+    batch_env.gate.set()
+    _wait(lambda: batch_env.mgr.get_job(b["job_id"]).status == "done")
+    batch_env.mgr.shutdown()
+    shutil.rmtree(batch_env.projects / b["project_id"])
+    (batch_env.data / "jobs" / "queue.json").write_text(snapshot, encoding="utf-8")
+
+    restarted = JobManager()
+    try:
+        assert restarted.recover() == 1
+        assert restarted.get_job(b["job_id"]).status == "error"
+    finally:
+        restarted.shutdown()
+
+
+def test_orphan_projects_are_reported_not_deleted(batch_env) -> None:
+    (batch_env.projects / "half-done").mkdir(parents=True)
+    (batch_env.projects / "half-done" / "source.mp3").write_bytes(b"x" * 2048)
+    (batch_env.projects / "finished").mkdir()
+    (batch_env.projects / "finished" / "source.mp3").write_bytes(b"x" * 2048)
+    (batch_env.projects / "finished" / "score.json").write_text("{}", encoding="utf-8")
+    (batch_env.projects / "empty-dir").mkdir()
+
+    res = client.get("/api/jobs/orphans")  # must not be swallowed by /jobs/{job_id}
+    assert res.status_code == 200
+    assert [o["project_id"] for o in res.json()["orphan_projects"]] == ["half-done"]
+
+    body = _post_batch(files=[("live.wav", _wav_bytes(11))]).json()  # a queued/running project is not an orphan
+    ids = [o["project_id"] for o in client.get("/api/jobs/orphans").json()["orphan_projects"]]
+    assert body["accepted"][0]["project_id"] not in ids
+    assert (batch_env.projects / "half-done" / "source.mp3").exists()
+
+
+def test_heavy_lock_waits_for_other_holder_and_is_released_after_error(batch_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    batch_env.gate.set()
+    # keep every lock object alive: otherwise garbage collection closes the fd and hides a missing release()
+    kept: list[HeavyWorkLock] = []
+
+    class KeptLock(HeavyWorkLock):
+        def __init__(self, path):
+            super().__init__(path)
+            kept.append(self)
+
+    monkeypatch.setattr("app.api.job_manager.HeavyWorkLock", KeptLock)
+    try:
+        outside = HeavyWorkLock(batch_env.mgr.lock_path)  # e.g. an experiment runner holding the shared lock
+        assert outside.try_acquire()
+        job = _post_batch(files=[("a.wav", _wav_bytes(12))]).json()["accepted"][0]
+        waiting = _wait(lambda: (j := batch_env.mgr.get_job(job["job_id"])).waiting_for_lock and j)
+        assert "等待另一個分析完成" in waiting.message and waiting.status == "running"
+        assert batch_env.runs == []  # Stage 1 has not started
+        outside.release()
+        _wait(lambda: batch_env.mgr.get_job(job["job_id"]).status == "done")
+
+        batch_env.mode["fail"] = True
+        bad = _post_batch(files=[("b.wav", _wav_bytes(13))]).json()["accepted"][0]
+        _wait(lambda: batch_env.mgr.get_job(bad["job_id"]).status == "error")
+        probe = HeavyWorkLock(batch_env.mgr.lock_path)
+        assert probe.try_acquire()  # the failed job released it
+        probe.release()
+    finally:
+        for lk in kept:  # a leaked lock must fail this test, not hang the worker thread on teardown
+            lk.release()
