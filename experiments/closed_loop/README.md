@@ -1,0 +1,66 @@
+# Closed-Loop Drum Benchmark (M1–M2)
+
+Automated discovery, visual screening, download, timed score-page extraction, and playback-cursor timing for YouTube drum-cover videos showing an on-screen drum score.
+
+> **Scope:** Milestones M1–M2 only (discover → screen → fetch → pages → cursor). Does not perform OMR, alignment, comparison, or modify `backend/` / `frontend/`. Personal non-commercial use only; all downloaded media, frames, and reports live in git-ignored `work/` and `reports/`.
+
+## Requirements
+- Python environment: `backend/.venv/bin/python` (`numpy`, `PIL`, `scipy`, `PyYAML`, `yt-dlp`)
+- System binaries on `PATH`: `ffmpeg`, `ffprobe`
+
+## How to Run
+
+All scripts are run from `experiments/closed_loop/` using `../../backend/.venv/bin/python` and are resumable via `work/<video_id>/manifest.json` (completed/skipped stages are skipped unless `--force` is passed).
+
+```bash
+PY=../../backend/.venv/bin/python
+
+# 1. Discover candidates (metadata only, capped at config max_queries_per_run=10)
+$PY discover.py
+
+# 2. Screen candidates at <=360p (writes work/<id>/contact_sheet.png + reports/screened.json)
+$PY screen.py --candidates reports/candidates.json --limit 15
+# Or screen specific IDs (use -- if any video ID starts with '-'):
+$PY screen.py -- Hw3pYPeQupc coEFuFNq3oc
+
+# 3. Fetch separate <=1080p video-only (mp4) and audio-only (m4a), throttled 10-30s, cap 20/run
+$PY fetch.py Hw3pYPeQupc coEFuFNq3oc
+
+# 4. Extract timed score pages (re-detects band at full resolution, masks overlays, splits near-identical pages)
+$PY pages.py Hw3pYPeQupc
+
+# 5. Track playback cursor & map barlines to bar start times
+$PY cursor.py Hw3pYPeQupc
+
+# Orchestrate stages in order for multiple IDs:
+$PY loop.py --candidates reports/candidates.json --limit 10 --stages screen,fetch,pages,cursor
+
+# Run M1-M2 acceptance checks (A-D):
+$PY check_m2.py
+# Or re-run all local reference videos first:
+$PY check_m2.py --run-local --force
+```
+
+## Stage Outputs
+
+| Stage | Script | Outputs |
+|---|---|---|
+| 1. Discover | `discover.py` | `reports/candidates.json` (`id`, `title`, `channel`, `duration`, `query`, `keyword_score`, `song_key`) |
+| 2. Screen | `screen.py` | `work/<id>/contact_sheet.png` (4×3 grid with band outlines), `reports/screened.json`, `manifest.json` |
+| 3. Fetch | `fetch.py` | `work/<id>/video.mp4` (video-only ≤1080p), `work/<id>/audio.m4a` (audio-only), sha1/format metrics in `manifest.json` |
+| 4. Pages | `pages.py` | `work/<id>/pages/pages.json`, `page_NNN.png` (raw crop), `page_NNN_masked.png` (colored overlays masked/composited) |
+| 5. Cursor | `cursor.py` | `work/<id>/cursor.json` (per-page bar boxes `[x0, x1]`, `x_beat1`, bar `start_s`, wrap-around page-turn cross-check; or `{"cursor": false}`) |
+| Orchestrator | `loop.py` | Runs `screen -> fetch -> pages -> cursor` in order, skipping downstream stages when screening fails/skips |
+| Verification | `check_m2.py` | Acceptance summary table (A–D), worst 5 cursor bars, long-page candidates, and contact-sheet index |
+
+## Configuration (`config.yaml`)
+- Query list, whitelisted channel URLs, keyword weights, duration bounds (`120–480 s`), and rate-limit caps (`max_queries_per_run: 10`, `max_downloads_per_run: 20`, fetch throttle `10–30 s`).
+- All visual detection thresholds are relative to detected staff-line spacing `s`, crop area, frame height, or per-video noise statistics (no song-, channel-, or timestamp-specific hardcoding in code).
+
+## Known Limits
+1. **Multi-system / vertically scrolling full-page sheets:** `screen.py` requires a single consistent horizontal staff band (±2% of frame height in ≥9/12 frames), so full-page multi-system PDFs that scroll vertically (e.g., 6–7 stacked staves) or narrow dual-system strips with `< 4 px` spacing at 360p are rejected.
+2. **Horizontal scrolling scores:** Detected via closely spaced frame gradient cross-correlation and marked `skipped` (`scrolling_unsupported`).
+3. **Highlight-box cursors vs thin line cursors:** `cursor.py` tracks thin high-saturation vertical line cursors (e.g., blue playhead). Wide translucent highlight boxes (e.g., gray/pastel bar/beat shading) are not treated as thin vertical cursors and currently write `{"cursor": false}`.
+4. **In-page splits on identical multi-bar repeats:** Pages that are pixel-identical to the prior page (e.g., a repeated 8-bar section shown without bar numbers or a moving cursor) cannot be separated visually without a cursor or audio cue; `check_m2.py` flags pages >1.5× median duration as candidates.
+5. **yt-dlp without a JS runtime:** yt-dlp prints a deprecation warning (`No supported JavaScript runtime`). In testing, separate 1080p MP4 video-only and M4A audio-only streams remain available, though occasional videos may have restricted formats if YouTube tightens extraction.
+6. **Leading-dash YouTube IDs:** Pass `--` before video IDs on the CLI if any ID begins with `-` (e.g. `screen.py -- -ynRk6MEfXI`).

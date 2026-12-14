@@ -1,0 +1,91 @@
+# Closed-loop drum benchmark M1-M2 configuration
+
+discover:
+  max_queries_per_run: 10
+  search_results_per_query: 50
+  duration_min_s: 120
+  duration_max_s: 480
+  queries:
+    - "drum cover with drum score"
+    - "drum cover sheet music"
+    - "drum score scrolling"
+    - "鼓譜 drum cover"
+    - "ドラム 譜面 叩いてみた"
+  whitelist_channels:
+    - name: "DrummerFrank"
+      url: "https://www.youtube.com/@frank4659703/videos"
+    - name: "H.G Drums"
+      url: "https://www.youtube.com/@himura1111/videos"
+  whitelist_max_videos: 60
+  whitelist_bonus: 2.0
+  exclude_keywords:
+    - "#shorts"
+    - "shorts"
+    - "compilation"
+    - "medley"
+    - "megamix"
+    - "mashup"
+    - "1 hour"
+    - "full album"
+    - "top 10"
+    - "livestream"
+    - "live stream"
+  positive_keywords:
+    - {term: "drum score", weight: 3.0}
+    - {term: "drum sheet", weight: 3.0}
+    - {term: "sheet music", weight: 2.5}
+    - {term: "drum transcription", weight: 2.5}
+    - {term: "鼓譜", weight: 3.0}
+    - {term: "動態鼓譜", weight: 3.5}
+    - {term: "譜面", weight: 2.5}
+    - {term: "ドラム譜", weight: 3.0}
+    - {term: "楽譜", weight: 2.0}
+    - {term: "score", weight: 1.5}
+    - {term: "sheet", weight: 1.5}
+    - {term: "drum tab", weight: 1.5}
+    - {term: "playthrough", weight: 1.0}
+  negative_keywords:
+    - {term: "lesson", weight: -3.5}
+    - {term: "tutorial", weight: -3.5}
+    - {term: "how to play", weight: -4.0}
+    - {term: "教學", weight: -3.5}
+    - {term: "レッスン", weight: -3.5}
+    - {term: "解説", weight: -3.0}
+    - {term: "breakdown", weight: -2.5}
+    - {term: "beginner", weight: -2.0}
+    - {term: "rudiment", weight: -3.0}
+    - {term: "exercise", weight: -3.0}
+    - {term: "slowed", weight: -2.0}
+
+screen:
+  sample_count: 12
+  sample_start_frac: 0.10
+  sample_end_frac: 0.90
+  min_detected_frames: 9
+  position_tol_frac: 0.02
+  min_spacing_360p_px: 4.0
+  spacing_tol_frac: 0.15
+  scroll_check_pairs: 6
+  scroll_dt_s: 0.35
+  throttle_min_s: 2.0
+  throttle_max_s: 5.0
+
+fetch:
+  max_downloads_per_run: 20
+  throttle_min_s: 10.0
+  throttle_max_s: 30.0
+  max_height: 1080
+
+pages:
+  fps: 4
+  sat_threshold: 0.35
+  val_threshold: 0.30
+  pixel_diff_threshold: 80
+  min_sustained_change_s: 1.0
+  min_ink_ratio: 0.01
+  max_ink_ratio: 0.50
+
+cursor:
+  fps: 8
+  sat_threshold: 0.35
+  val_threshold: 0.30
