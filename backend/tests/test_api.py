@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -526,3 +527,20 @@ def test_heavy_lock_waits_for_other_holder_and_is_released_after_error(batch_env
     finally:
         for lk in kept:  # a leaked lock must fail this test, not hang the worker thread on teardown
             lk.release()
+
+
+def test_beat_tracker_reads_m4a(tmp_path: Path) -> None:
+    """Uploads accept .m4a; BeatThis' own loader cannot read AAC, so Stage 2 must fall back."""
+    from app.pipeline.stage2_structure import _load_for_beat_this
+
+    sr = 44100
+    t = np.arange(int(1.5 * sr)) / sr
+    wav = tmp_path / "tone.wav"
+    sf.write(wav, np.stack([np.sin(2 * np.pi * 220 * t), np.sin(2 * np.pi * 330 * t)], axis=1) * 0.3, sr)
+    m4a = tmp_path / "tone.m4a"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(wav), "-c:a", "aac", "-b:a", "128k", str(m4a)], check=True)
+    y, out_sr = _load_for_beat_this(m4a)
+    assert out_sr == sr
+    assert y.ndim == 2 and y.shape[1] == 2
+    assert abs(y.shape[0] - len(t)) < 0.05 * sr
+    assert float(np.sqrt(np.mean(y ** 2))) > 0.05

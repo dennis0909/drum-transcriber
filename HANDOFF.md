@@ -109,6 +109,7 @@ drum-transcriber/
 - `split_drum_stems()`：Stage 1B（MDX23C 6 軌細分）獨立函式，原始鼓軌也走這裡。
 
 ### Stage 2 (`stage2_structure.py`)
+- **讀檔**：BeatThis 自帶的 `load_audio`（torchaudio / soundfile / madmom）在本環境讀不了 AAC（.m4a），曾讓 m4a 上傳在 Stage 1 跑完後才失敗；`_load_for_beat_this` 失敗時改用 librosa（audioread/ffmpeg），與 Stage 1 相同。AAC 本身仍會讓結果略差（再出發 mp3 0.905 vs AAC 0.866，主因是 `crash_is_clean` 開關在 0.55 附近翻轉；見 `experiments/codec_study`，未修）。
 - `_track_beats()`：`beat_this` 的 `Audio2Frames` 取 50 fps beat/downbeat logits → `Postprocessor(minimal)` 取峰 → **`_refine_peak_times()` 拋物線次幀內插**（原本拍點被量化在 20ms 幀格上，相鄰拍長交替跳 20ms）；downbeat 吸附到最近的精修 beat。
 - **拍速倍率消歧 (`_disambiguate_tempo`)**：參考小鼓反拍週期與 `bpm_hint` (`auto` / `1x` / `2x`)，在 > 148 BPM 且反拍週期 > 0.95s 時自動折半。非 auto 的提示存在 `meta.models_used.bpm_hint`，之後不帶提示的重跑（掛/改回鼓軌、`regen_benchmarks`）會沿用（`orchestrator._stored_bpm_hint`），小節結構才不會變。
 - **Viterbi 相位鎖定與多速保護**：`_has_sustained_tempo_change()` 判斷持續變速曲（多速曲保留原始區域拍速）；單一主速曲進入 `_clean_beat_grid()` 與 `_align_downbeats_viterbi()`。

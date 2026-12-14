@@ -876,13 +876,24 @@ def _smooth_bar_dynamics(bar_frames: list[dict], sections: list[SectionInfo]) ->
             sec.dynamics = d0 if d0 == d1 else f"{d0} → {d1}"
 
 
+def _load_for_beat_this(audio_path: Path) -> tuple[np.ndarray, int]:
+    """BeatThis' loader (torchaudio/soundfile/madmom) cannot read AAC (.m4a) here; fall back to librosa
+    (audioread/ffmpeg), as Stage 1 does, so uploads in any accepted format reach Stage 3."""
+    from beat_this.preprocessing import load_audio
+
+    try:
+        return load_audio(str(audio_path))
+    except RuntimeError:
+        y, sr = librosa.load(str(audio_path), sr=None, mono=False, dtype=np.float64)
+        return (y.T if y.ndim == 2 else y), int(sr)
+
+
 def _track_beats(audio_path: Path) -> tuple[np.ndarray, np.ndarray]:
     """BeatThis frame logits -> minimal peak picking -> sub-frame parabolic refinement."""
     from beat_this.inference import Audio2Frames
     from beat_this.model.postprocessor import Postprocessor
-    from beat_this.preprocessing import load_audio
 
-    signal, sr = load_audio(str(audio_path))
+    signal, sr = _load_for_beat_this(audio_path)
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     try:
         frames = Audio2Frames(checkpoint_path="final0", device=device)
