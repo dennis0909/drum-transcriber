@@ -134,6 +134,8 @@ drum-transcriber/
      - kick 軌補回的大鼓（stem ADTOF 沒出峰）需混音 BD ≥ 0.15（`RESCUE_MIX_MIN_BD`）；被擋下的多是貝斯滲進 kick 軌。傷心的人別聽慢歌 大鼓 F 0.80→0.83。
      - HO → CR：混音 CY ≥ 0.5、HH < 0.1，且 crash 軌不低於 hh 軌 18dB（`_promote_mix_crashes`）。Slash 的 crash 被寫成 HO 的 131 顆中 125 顆答案是 crash；dB 條件擋掉《向陽 x 森》混音裡被混音 ADTOF 聽成鈸的開鈸（crash 軌低 34dB）。Slash 鈸 F 0.51→0.78。
      - tom → 小鼓：混音 SD ≥ 0.3 且 ≥ 2×TT（`_reroute_mix_snares`）；Slash 多出的 tom 有 83% 在答案的小鼓上。真的 SD+FT 齊奏混音 TT 也高，不受影響。Slash tom F 0.47→0.57、小鼓 0.85→0.90。
+  13. **Floor tom 滲進 kick 軌的假大鼓（`KICK_TOM_BLEED_*`）**：以本曲 ADTOF 確定（BD ≥ 0.60、TT < 0.10）的大鼓算擊槌聲（kick 軌 1.5–8kHz）基準；候選大鼓若 ADTOF 偏向 tom（TT ≥ 0.35、BD < 0.70）、toms 軌能量 ≥ kick 軌 0.2 倍，且擊槌聲比基準低 10dB 以上就否決。基準需至少 10 顆確定大鼓。再出發 30 顆 floor tom 假大鼓全數擋下，hue 的 BD+Tom 齊奏 0/25 誤擋（調參與驗證用的是同兩首人工答案，尚無保留集）。
+  14. **Ride 滲漏門檻依本曲基準**：hh → ride 的小節比、單擊比、壓倒比門檻改為 `max(原門檻, k × 本曲小節 ride/hh 比中位數)`（中位數上限 0.35，真 Ride 歌不受影響），ride 軌救援另需 ADTOF 鈸證據。起因是 128k AAC 音訊讓開鈸大量翻成 RD（168 → 18）；音檔格式對結果的影響仍在研究中。
 - 既有融合規則仍在：`_suppress_decay_echoes` 餘音回彈、kick/snare 低頻串音比、Floor Tom 共振誤觸防護、`KMeans(log2 F0)` 分 T1/T2/FT、`_detect_cymbal_rolls`（因果濾波 RC）、Ride 起音上升比、Crash Wash Bloom、`_smooth_cymbal_consistency`、`_quantize_bars`（16 分 / 3 / 6 / 32 分）與四肢 + 單鈸互斥。
 - **Cue**：「32分音符過門」只標含小鼓/桶鼓的 32 分音型（單純 32 分雙踏不標）。
 

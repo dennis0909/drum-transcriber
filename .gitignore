@@ -1,6 +1,5 @@
 backend/.venv/
-data/projects/
-data/benchmarks/
+data/
 model_cache/
 frontend/node_modules/
 frontend/dist/
@@ -10,3 +9,15 @@ __pycache__/
 .DS_Store
 *.egg-info/
 .env
+
+# experiment outputs (videos, answer keys, OMR, reports): personal use only, never commit
+experiments/*/work/
+experiments/*/out/
+experiments/*/reports/
+experiments/*/exports/
+experiments/*/vendor/
+experiments/*/hf_cache/
+experiments/*/reference_tabs/
+experiments/*/reference_video/
+experiments/*/.venv*/
+experiments/codec_study/
