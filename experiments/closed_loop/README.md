@@ -2,7 +2,7 @@
 
 Automated discovery, visual screening, download, timed score-page extraction, and playback-cursor timing for YouTube drum-cover videos showing an on-screen drum score.
 
-> **Scope:** Milestones M1–M2 only (discover → screen → fetch → pages → cursor). Does not perform OMR, alignment, comparison, or modify `backend/` / `frontend/`. Personal non-commercial use only; all downloaded media, frames, and reports live in git-ignored `work/` and `reports/`.
+> **Scope:** M1–M2 (discover → screen → fetch → pages → cursor) and M3 (OMR: engine A Claude API, engine D Audiveris, evaluation against hand-read gold). Does not modify `backend/` / `frontend/`. Personal non-commercial use only; all downloaded media, frames, and reports live in git-ignored `work/` and `reports/`.
 
 ## Requirements
 - Python environment: `backend/.venv/bin/python` (`numpy`, `PIL`, `scipy`, `PyYAML`, `yt-dlp`)
@@ -64,3 +64,19 @@ $PY check_m2.py --run-local --force
 4. **In-page splits on identical multi-bar repeats:** Pages that are pixel-identical to the prior page (e.g., a repeated 8-bar section shown without bar numbers or a moving cursor) cannot be separated visually without a cursor or audio cue; `check_m2.py` flags pages >1.5× median duration as candidates.
 5. **yt-dlp without a JS runtime:** yt-dlp prints a deprecation warning (`No supported JavaScript runtime`). In testing, separate 1080p MP4 video-only and M4A audio-only streams remain available, though occasional videos may have restricted formats if YouTube tightens extraction.
 6. **Leading-dash YouTube IDs:** Pass `--` before video IDs on the CLI if any ID begins with `-` (e.g. `screen.py -- -ynRk6MEfXI`).
+
+## M3: OMR (engines A and D)
+
+```bash
+PY=../../backend/.venv/bin/python
+$PY omr_d.py <video_id>                 # engine D: Audiveris 5.11.0 headless -> work/<id>/omr/D/page_NNN.json
+$PY omr_d.py <video_id> --no-clean-left # baseline without blanking the region left of the staff (omr/D_noclean)
+$PY omr_d.py <video_id> --reparse       # re-convert stored .mxl after changing a profile
+.venv-omr/bin/python omr_a.py estimate <video_id>... --model claude-sonnet-5-5 --model claude-opus-5-5
+.venv-omr/bin/python omr_a.py run <video_id>... --model claude-sonnet-5-5 [--approve-usd N]   # needs ANTHROPIC_API_KEY
+$PY omr_eval.py --crops                 # reports/omr_eval.{md,json}
+```
+
+- Audiveris: `~/Applications/Audiveris.app` (official 5.11.0 arm64 release, bundled Java 25). The per-profile `drum-set.xml` is written to `~/Library/Application Support/AudiverisLtd/audiveris/config/` before each run. No OCR language data is installed, so Audiveris returns no text (section labels, bar numbers, "H.H OPEN").
+- Engine A needs `.venv-omr` (git-ignored: `anthropic`, `pillow`, `numpy`, `pyyaml`, `scipy`). Responses are cached in `work/omr_cache/`; spend is tracked in `work/.omr_spend.json` (confirm above 15 USD, hard stop at 30 USD).
+- Notation lives in `profiles/<channel>.yaml` (data only); `expand.py` turns per-page bars into a linear bar list.
