@@ -304,6 +304,7 @@ def detect_staff_in_frame(
     max_spacing_frac: float = 0.075,
     min_span_frac: float = 0.35,
     expected_spacing_px: float | None = None,
+    max_space_line_ratio: float = 0.5,
 ) -> dict[str, Any] | None:
     """Detect a 5-line musical staff and its enclosing white score band in a grayscale frame.
 
@@ -436,20 +437,23 @@ def detect_staff_in_frame(
 
             # Verify interline spaces are predominantly bright paper (not solid dark stripes)
             space_bright_ok = True
-            mid_projs = []
             for k in range(4):
                 ym = int(round(0.5 * (chosen_ys[k] + chosen_ys[k + 1])))
                 med_val = float(np.median(gray[ym, x_left : x_right + 1]))
                 if med_val < 185.0:
                     space_bright_ok = False
                     break
-                mid_projs.append(float(proj[ym]))
             if not space_bright_ok:
                 continue
 
-            mean_line_p = float(np.mean(chosen_ps))
-            if min(chosen_ps) < max(mid_projs) + 0.15:
+            # Compare interline vs line by continuous row contrast, not binary projection:
+            # video-codec ringing puts weak dark pixels in the spaces and would flip a binary count.
+            line_c = [float(np.max(row_contrast[max(0, int(round(y)) - 1) : int(round(y)) + 2])) for y in chosen_ys]
+            space_c = [float(row_contrast[int(round(0.5 * (chosen_ys[k] + chosen_ys[k + 1])))]) for k in range(4)]
+            space_line_ratio = max(space_c) / max(min(line_c), 1e-6)
+            if space_line_ratio > max_space_line_ratio:
                 continue
+            mean_line_p = float(np.mean(chosen_ps))
 
             score = mean_line_p * span_fill * (span_w / W) * (1.0 - max_rel_err)
             if score > best_score:
@@ -464,6 +468,7 @@ def detect_staff_in_frame(
                     "x_right_frac": round(x_right / W, 4),
                     "span_fill": round(span_fill, 4),
                     "line_proj_mean": round(mean_line_p, 4),
+                    "space_line_ratio": round(space_line_ratio, 4),
                     "score": round(score, 4),
                 }
 

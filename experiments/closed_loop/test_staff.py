@@ -89,6 +89,27 @@ def run_synthetic_tests() -> list[dict[str, Any]]:
             "pass": ok,
         })
 
+    # Codec ringing: weak dark pixels scattered through the interline spaces
+    rng = np.random.default_rng(7)
+    for label, s_px, y0, density, depth in [
+        ("s=4.5_ringing_mild", 4.5, 320.0, 0.97, 15.0),
+        ("s=5.0_ringing_dense", 5.0, 312.0, 0.97, 17.0),
+    ]:
+        line_ys = [y0 + k * s_px for k in range(5)]
+        gray = _render_synthetic_staff(640, 360, line_ys, 32, 608, line_darkness=95.0, antialiased=True).astype(np.float32)
+        for k in range(4):
+            ym = int(round(0.5 * (line_ys[k] + line_ys[k + 1])))
+            hit = rng.random(609 - 32) < density
+            gray[ym, 32:609][hit] -= depth
+        det = detect_staff_in_frame(np.clip(gray, 0, 255).astype(np.uint8))
+        results.append({
+            "case": label,
+            "expected_s": s_px,
+            "detected_s": det["spacing_px"] if det else None,
+            "max_rel_err": det["max_spacing_rel_err"] if det else None,
+            "pass": det is not None and abs(det["spacing_px"] - s_px) <= 0.12 * s_px,
+        })
+
     # Negative controls: 4 lines only, and wildly irregular spacing (>15% error)
     neg_4 = _render_synthetic_staff(640, 360, [310.0, 315.0, 320.0, 325.0], 30, 610)
     results.append({
@@ -103,6 +124,17 @@ def run_synthetic_tests() -> list[dict[str, Any]]:
         "expected_s": None,
         "detected_s": (detect_staff_in_frame(neg_irreg) or {}).get("spacing_px"),
         "pass": detect_staff_in_frame(neg_irreg) is None,
+    })
+    # Negative control: interline spaces as dark as the lines (solid stripes) must be rejected
+    stripe = _render_synthetic_staff(640, 360, [310.0 + 5.0 * k for k in range(5)], 32, 608).copy()
+    stripe[311:315, 32:609] = 90
+    stripe[316:320, 32:609] = 90
+    stripe[321:325, 32:609] = 90
+    results.append({
+        "case": "neg_dark_stripes",
+        "expected_s": None,
+        "detected_s": (detect_staff_in_frame(stripe) or {}).get("spacing_px"),
+        "pass": detect_staff_in_frame(stripe) is None,
     })
     return results
 

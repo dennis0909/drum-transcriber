@@ -10,3 +10,7 @@ __pycache__/
 .DS_Store
 *.egg-info/
 .env
+
+# closed-loop pipeline projects and OMR venv
+data/closed_loop/
+experiments/closed_loop/.venv-omr/
