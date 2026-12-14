@@ -22,7 +22,13 @@ import numpy as np
 from PIL import Image
 
 from bars import detect_barlines_on_page
-from common import atomic_write_json, video_work_dir
+from common import (
+    atomic_write_json,
+    load_manifest,
+    stage_is_completed,
+    update_stage,
+    video_work_dir,
+)
 from locks import heavy_lock
 from notation import drum_set_xml, pitch_position, profile_for_video
 from schema import SLOTS_PER_BAR, check_bar, engine_capabilities, sanitize_bar_events
@@ -311,6 +317,67 @@ def run_video(video_id: str, profile_name: str | None, pages_sel: list[int] | No
             print(f"[omr_d] {video_id} page {pg['page']}: ok={res['ok']} variant={res['variant']} "
                   f"measures={res['n_measures']}/{res['n_boxes']} {res['runtime_s']}s", flush=True)
     return out
+
+
+def run_omr_d_for_video(
+    video_id: str,
+    *,
+    profile_name: str | None = None,
+    variant: str = "auto",
+    force: bool = False,
+    clean_left: bool = True,
+) -> dict[str, Any]:
+    """Manifest-tracked stage wrapper for engine D (Audiveris)."""
+    engine = "D" if clean_left else "D_noclean"
+    manifest = load_manifest(video_id)
+    prev = manifest.get("stages", {}).get("omr_d", {})
+    wdir = video_work_dir(video_id)
+    out = wdir / "omr" / engine
+    pages_json = wdir / "pages" / "pages.json"
+    if not pages_json.exists():
+        return update_manifest_stage(video_id, "omr_d", "failed", error=f"missing {pages_json}")
+    pages_list = json.loads(pages_json.read_text(encoding="utf-8")).get("pages", [])
+    all_done = bool(pages_list) and all((out / f"page_{int(p['page']):03d}.json").exists() for p in pages_list)
+    if not force and stage_is_completed(manifest, "omr_d", force=False) and all_done:
+        return prev
+
+    try:
+        out_dir = run_video(video_id, profile_name, None, variant, force, clean_left=clean_left)
+        ok_pages = 0
+        exact_box_pages = 0
+        dropped_total = 0
+        total_runtime = 0.0
+        for p in pages_list:
+            pf = out_dir / f"page_{int(p['page']):03d}.json"
+            if not pf.exists():
+                continue
+            d = json.loads(pf.read_text(encoding="utf-8"))
+            if d.get("ok"):
+                ok_pages += 1
+            if d.get("n_measures") == d.get("n_boxes"):
+                exact_box_pages += 1
+            dropped_total += int((d.get("dropped_events") or {}).get("total", 0))
+            total_runtime += float(d.get("runtime_s") or 0.0)
+        profile = profile_for_video(video_id, profile_name)
+        metrics = {
+            "engine": engine,
+            "profile": profile["name"],
+            "pages_total": len(pages_list),
+            "pages_ok": ok_pages,
+            "pages_box_match": exact_box_pages,
+            "dropped_events_total": dropped_total,
+            "runtime_s": round(total_runtime, 2),
+        }
+        return update_stage(
+            video_id,
+            "omr_d",
+            "done" if ok_pages == len(pages_list) else "failed",
+            outputs={"omr_dir": str(out_dir)},
+            metrics=metrics,
+            error=None if ok_pages == len(pages_list) else f"only {ok_pages}/{len(pages_list)} pages ok",
+        )["stages"]["omr_d"]
+    except Exception as exc:
+        return update_stage(video_id, "omr_d", "failed", error=f"{type(exc).__name__}: {exc}")["stages"]["omr_d"]
 
 
 def main() -> None:

@@ -1,8 +1,8 @@
-# Closed-Loop Drum Benchmark (M1–M2)
+# Closed-Loop Drum Benchmark (M1–M4)
 
-Automated discovery, visual screening, download, timed score-page extraction, and playback-cursor timing for YouTube drum-cover videos showing an on-screen drum score.
+Automated discovery, visual screening, download, timed score-page extraction, playback-cursor timing, OMR, offline pipeline execution, aligned comparison, and per-hit feature extraction for YouTube drum-cover videos showing an on-screen drum score.
 
-> **Scope:** M1–M2 (discover → screen → fetch → pages → cursor) and M3 (OMR: engine A Claude API, engine D Audiveris, evaluation against hand-read gold). Does not modify `backend/` / `frontend/`. Personal non-commercial use only; all downloaded media, frames, and reports live in git-ignored `work/` and `reports/`.
+> **Scope:** M1–M2 (`discover → screen → fetch → pages → cursor`), M3 (OMR engines A & D, notation profiles, page-anchored alignment, quality gate), and M4 (`pipeline_run → align → compare → features`, cross-song systematic error report + per-hit arbiter dataset). Does not modify `backend/` / `frontend/`. Personal non-commercial use only; all downloaded media, frames, stems, and reports live in git-ignored `work/` and `reports/`.
 
 ## Requirements
 - Python environment: `backend/.venv/bin/python` (`numpy`, `PIL`, `scipy`, `PyYAML`, `yt-dlp`)
@@ -81,3 +81,24 @@ $PY omr_eval.py --crops                 # reports/omr_eval.{md,json} (OMR + alig
 - Audiveris: `~/Applications/Audiveris.app` (official 5.11.0 arm64 release, bundled Java 25). The per-profile `drum-set.xml` is written to `~/Library/Application Support/AudiverisLtd/audiveris/config/` before each run. No OCR language data is installed, so Audiveris returns no text (section labels, bar numbers, "H.H OPEN").
 - Engine A needs `.venv-omr` (git-ignored: `anthropic`, `pillow`, `numpy`, `pyyaml`, `scipy`). Responses are cached in `work/omr_cache/`; spend is tracked in `work/.omr_spend.json` (confirm above 15 USD, hard stop at 30 USD).
 - Notation lives in `profiles/<channel>.yaml` (data only); `expand.py` turns per-page bars into a linear bar list.
+
+## M4: Offline Pipeline, Aligned Comparison, and Per-Hit Features
+
+```bash
+PY=../../backend/.venv/bin/python
+# Run full M4 stages (omr_d -> pipeline -> align -> compare -> features) on already-paged videos:
+$PY loop.py CTgcCjyceuM ofUPpBLmfPA --m4
+$PY loop.py QrN9X6SF-Uk --m4 --profile drummerfrank
+# Or run all M1-M4 stages end-to-end on a newly screened video:
+$PY loop.py Hw3pYPeQupc --all-stages
+
+# Individual resumable stage CLIs:
+$PY pipeline_run.py <video_id>          # offline Stage 1-3 -> work/<id>/pipeline/ (heavy-locked)
+$PY align.py <video_id> --engine D      # auto-BPM (pages/cursor + BeatThis octave match) -> work/<id>/align/D.json
+$PY compare.py --all --engine D         # per-video compare + reports/m4_compare.{json,md}
+$PY features.py --all --engine D        # per-video + merged reports/m4_features.csv.gz & summary JSON
+$PY check_m4.py --engine D              # M4 acceptance & integrity verification
+```
+
+- `pipeline_run.py` decodes `work/<id>/audio.m4a` to zero-priming-delay 44.1 kHz PCM `work/<id>/pipeline/source.wav`, runs Stage 1–3 under `locks.heavy_lock()` (skipping Stage 4–5 synth/PDF), and caches `stems/`, `score.json`, `hits_{A,B,C}.csv`, and `act_{B_mix,C_stem}.npy`.
+- `features.py` strictly separates `META_COLS`, `FEATURE_COLS` (53 audio/ADTOF/Stage-2 features with zero OMR leakage), and `TARGET_COLS` (`y_hit`, `y_any_class`, `y_ref_voice`, `y_dt_ms`), plus `sample_weight` derived from the page quality gate.

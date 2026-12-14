@@ -26,7 +26,14 @@ from typing import Any
 
 import numpy as np
 
-from common import REPO_ROOT, atomic_write_json, video_work_dir
+from common import (
+    REPO_ROOT,
+    atomic_write_json,
+    load_manifest,
+    stage_is_completed,
+    update_stage,
+    video_work_dir,
+)
 
 _ADT_DIR = REPO_ROOT / "experiments" / "adt_benchmark"
 if str(_ADT_DIR) not in sys.path:
@@ -451,6 +458,7 @@ def _align_with_cursor(
 
     cal_info = {
         "axis": "cursor_primary",
+        "notated_bpm": round(float(bpm), 3),
         "raw_cursor_hit_rate_25ms": round(raw_rate, 3),
         "raw_cursor_control_100ms": round(raw_ctrl, 3),
         "av_scale": round(av_scale, 5),
@@ -671,16 +679,198 @@ def validate_against_ref_bar_starts(
     }
 
 
+def estimate_notated_bpm(
+    expanded: dict[str, Any],
+    pages_meta: list[dict[str, Any]],
+    cursor_data: dict[str, Any] | None = None,
+    pipeline_meta: dict[str, Any] | None = None,
+) -> tuple[float, str]:
+    """Estimate notated score BPM without manual input using pages, cursor, and Stage 2 BeatThis.
+
+    Page/cursor durations resolve half-time / double-time octave ambiguity, while BeatThis
+    (if within 8% of the page/cursor implied octave) provides sub-percent audio tempo precision.
+    """
+    meta_by_page = {int(p["page"]): p for p in pages_meta}
+    all_page_bpms: list[float] = []
+    interior_page_bpms: list[float] = []
+    n_pages = len(expanded["pages"])
+    for idx, ps in enumerate(expanded["pages"]):
+        nb = int(ps.get("n_bars") or 0)
+        pm = meta_by_page.get(int(ps["page"]), {})
+        dur = float(pm.get("end_s", 0.0)) - float(pm.get("start_s", 0.0))
+        if nb >= 2 and dur > 0.5:
+            val = 240.0 * nb / dur
+            if 30.0 <= val <= 320.0:
+                all_page_bpms.append(val)
+                if 0 < idx < n_pages - 1:
+                    interior_page_bpms.append(val)
+    page_pool = interior_page_bpms if len(interior_page_bpms) >= 3 else all_page_bpms
+    bpm_pages = float(np.median(page_pool)) if page_pool else None
+
+    bpm_cursor: float | None = None
+    if cursor_data and cursor_data.get("cursor"):
+        bar_diffs: list[float] = []
+        for cp in cursor_data.get("pages", []):
+            sts = [float(b["start_s"]) for b in cp.get("bars", []) if b.get("start_s") is not None]
+            for a, b in zip(sts, sts[1:]):
+                d = b - a
+                if 0.6 <= d <= 6.0:
+                    bar_diffs.append(d)
+        if len(bar_diffs) >= 6:
+            med_d = float(np.median(bar_diffs))
+            clean_d = [d for d in bar_diffs if 0.75 * med_d <= d <= 1.25 * med_d]
+            if clean_d:
+                bpm_cursor = 240.0 / float(np.median(clean_d))
+
+    ref_bpm = bpm_cursor if bpm_cursor is not None else bpm_pages
+    ref_src = "cursor_median" if bpm_cursor is not None else "pages_median"
+
+    bt_bpm = None
+    if pipeline_meta and pipeline_meta.get("primary_bpm"):
+        val = float(pipeline_meta["primary_bpm"])
+        if 30.0 <= val <= 320.0:
+            bt_bpm = val
+
+    if bt_bpm is not None and ref_bpm is not None:
+        cands = [bt_bpm * m for m in (0.5, 1.0, 2.0) if 35.0 <= bt_bpm * m <= 300.0]
+        if cands:
+            best = min(cands, key=lambda c: abs(c - ref_bpm) / ref_bpm)
+            if abs(best - ref_bpm) / ref_bpm <= 0.08:
+                return round(float(best), 3), f"beat_this_octave_matched(raw={bt_bpm:.2f},{ref_src}={ref_bpm:.2f})"
+
+    if ref_bpm is not None:
+        return round(float(ref_bpm), 3), ref_src
+    if bt_bpm is not None:
+        return round(float(bt_bpm), 3), "beat_this_only"
+    raise ValueError("Cannot estimate notated BPM: no page durations, cursor bars, or pipeline primary_bpm available")
+
+
+def run_align_for_video(
+    video_id: str,
+    *,
+    engine: str = "D",
+    bpm: float | None = None,
+    stems_dir: Path | None = None,
+    profile_override: str | None = None,
+    use_cursor: bool = True,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Run page-anchored alignment + quality gate for a video and persist to work/<id>/align/<engine>.json."""
+    from expand import expand, gold_to_pages
+    from notation import profile_for_video
+    from omr_eval import load_engine_pages
+
+    wdir = video_work_dir(video_id)
+    out_path = wdir / "align" / f"{engine}.json"
+    manifest = load_manifest(video_id)
+    prev = manifest.get("stages", {}).get("align", {})
+    if (
+        not force
+        and stage_is_completed(manifest, "align", force=False)
+        and (prev.get("metrics") or {}).get("engine") == engine
+        and out_path.exists()
+    ):
+        return prev
+
+    try:
+        pages_meta = json.loads((wdir / "pages" / "pages.json").read_text(encoding="utf-8"))["pages"]
+        durs = {int(p["page"]): float(p["end_s"]) - float(p["start_s"]) for p in pages_meta}
+        profile = profile_for_video(video_id, profile_override)
+
+        if engine == "gold":
+            exp = expand(gold_to_pages(video_id, durs), profile, "gold")
+        else:
+            eng_pages = load_engine_pages(video_id, engine)
+            if eng_pages is None:
+                raise FileNotFoundError(f"Incomplete OMR pages for {video_id}:{engine}")
+            exp = expand(eng_pages, profile, engine)
+
+        if stems_dir is None:
+            stems_dir = wdir / "pipeline" / "stems"
+        if not (stems_dir / "kick.wav").exists() or not (stems_dir / "snare.wav").exists():
+            raise FileNotFoundError(f"DrumSep stems (kick.wav, snare.wav) missing in {stems_dir}")
+
+        cur_path = wdir / "cursor.json"
+        cur_data = json.loads(cur_path.read_text(encoding="utf-8")) if cur_path.exists() else None
+        pmeta_path = wdir / "pipeline" / "meta.json"
+        pmeta = json.loads(pmeta_path.read_text(encoding="utf-8")) if pmeta_path.exists() else None
+
+        if bpm is None:
+            bpm_val, bpm_source = estimate_notated_bpm(exp, pages_meta, cur_data, pmeta)
+            scale_span = 0.08 if bpm_source == "pages_median" else 0.06
+        else:
+            bpm_val, bpm_source = float(bpm), "explicit"
+            scale_span = 0.06
+
+        res = align_expanded(
+            exp,
+            pages_meta,
+            bpm=bpm_val,
+            stems_dir=stems_dir,
+            cursor_data=cur_data,
+            use_cursor=use_cursor,
+            scale_span=scale_span,
+        )
+        res["video_id"] = video_id
+        res["engine"] = engine
+        res["profile"] = profile["name"]
+        res["alignment_info"]["bpm_source"] = bpm_source
+        atomic_write_json(out_path, res)
+
+        gs = res["gate_summary"]
+        ctrl_vals = [p["control_100ms"] for p in res["pages"] if p.get("control_100ms") is not None]
+        metrics = {
+            "engine": engine,
+            "profile": profile["name"],
+            "axis": res["alignment_info"]["axis"],
+            "notated_bpm": bpm_val,
+            "bpm_source": bpm_source,
+            "effective_bar_s": res["alignment_info"]["effective_bar_s"],
+            "pages_total": gs["pages_total"],
+            "pages_kept": gs["pages_kept"],
+            "pages_dropped": gs["pages_dropped"],
+            "pages_flagged_kept": gs["pages_flagged_kept"],
+            "median_hit_rate": gs["median_hit_rate"],
+            "median_control_100ms": round(float(np.median(ctrl_vals)), 4) if ctrl_vals else None,
+            "n_bars": len(res["bar_starts_s"]),
+            "n_events": len(res["events"]),
+        }
+        return update_stage(
+            video_id,
+            "align",
+            "done",
+            outputs={"align_json": str(out_path)},
+            metrics=metrics,
+        )["stages"]["align"]
+    except Exception as exc:
+        return update_stage(video_id, "align", "failed", error=f"{type(exc).__name__}: {exc}")["stages"]["align"]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Page-anchored alignment and page quality gate.")
     ap.add_argument("video_id")
-    ap.add_argument("--bpm", type=float, required=True, help="Notated BPM")
-    ap.add_argument("--stems-dir", type=Path, required=True, help="Directory with DrumSep kick.wav and snare.wav")
-    ap.add_argument("--engine", default="gold", help="Engine name under work/<id>/omr/<engine> or 'gold'")
+    ap.add_argument("--bpm", type=float, default=None, help="Notated BPM (auto-estimated if omitted)")
+    ap.add_argument("--stems-dir", type=Path, default=None, help="DrumSep stems dir (defaults to work/<id>/pipeline/stems)")
+    ap.add_argument("--engine", default="D", help="Engine name under work/<id>/omr/<engine> or 'gold'")
+    ap.add_argument("--profile", default=None, help="Optional profile name override")
     ap.add_argument("--no-cursor", action="store_true", help="Force audio page-anchored DP even if cursor.json exists")
     ap.add_argument("--ref-bar-starts", type=Path, default=None, help="Optional ref_bar_starts.json to validate against")
     ap.add_argument("--out", type=Path, default=None, help="Optional output JSON path")
+    ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
+
+    if args.out is None and args.ref_bar_starts is None:
+        stage_res = run_align_for_video(
+            args.video_id,
+            engine=args.engine,
+            bpm=args.bpm,
+            stems_dir=args.stems_dir,
+            profile_override=args.profile,
+            use_cursor=not args.no_cursor,
+            force=args.force,
+        )
+        print(json.dumps(stage_res, indent=2))
+        return
 
     from expand import expand, gold_to_pages
     from notation import profile_for_video
@@ -689,7 +879,7 @@ def main() -> None:
     wdir = video_work_dir(args.video_id)
     pages_meta = json.loads((wdir / "pages" / "pages.json").read_text(encoding="utf-8"))["pages"]
     durs = {int(p["page"]): float(p["end_s"]) - float(p["start_s"]) for p in pages_meta}
-    profile = profile_for_video(args.video_id)
+    profile = profile_for_video(args.video_id, args.profile)
 
     if args.engine == "gold":
         exp = expand(gold_to_pages(args.video_id, durs), profile, "gold")
@@ -699,16 +889,25 @@ def main() -> None:
             raise SystemExit(f"Incomplete OMR pages for {args.video_id}:{args.engine}")
         exp = expand(eng_pages, profile, args.engine)
 
+    stems_dir = args.stems_dir or (wdir / "pipeline" / "stems")
     cur_path = wdir / "cursor.json"
     cur_data = json.loads(cur_path.read_text(encoding="utf-8")) if cur_path.exists() else None
+    pmeta_path = wdir / "pipeline" / "meta.json"
+    pmeta = json.loads(pmeta_path.read_text(encoding="utf-8")) if pmeta_path.exists() else None
+    if args.bpm is None:
+        bpm_val, bpm_source = estimate_notated_bpm(exp, pages_meta, cur_data, pmeta)
+    else:
+        bpm_val, bpm_source = float(args.bpm), "explicit"
+
     res = align_expanded(
         exp,
         pages_meta,
-        bpm=args.bpm,
-        stems_dir=args.stems_dir,
+        bpm=bpm_val,
+        stems_dir=stems_dir,
         cursor_data=cur_data,
         use_cursor=not args.no_cursor,
     )
+    res["alignment_info"]["bpm_source"] = bpm_source
     if args.ref_bar_starts:
         res["validation"] = validate_against_ref_bar_starts(res["bar_starts_s"], args.ref_bar_starts)
     if args.out:
