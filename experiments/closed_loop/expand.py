@@ -10,18 +10,22 @@ import statistics
 from fractions import Fraction
 from typing import Any
 
-from schema import SLOTS_PER_BAR, check_bar, parse_slot
+from schema import SLOTS_PER_BAR, check_bar, engine_capabilities, parse_slot
 
 MANUAL_FLAGS = {"repeat_start", "repeat_end", "ending_1", "ending_2", "ds", "dc", "coda", "segno", "fine"}
 SANITY_LO, SANITY_HI = 0.8, 1.25
 
 
-def resolve_voice(ev: dict[str, Any], profile: dict[str, Any]) -> str:
-    """Engine event (voice + marks) -> gold voice name (SG, HH/HHh/HO)."""
+def resolve_voice(ev: dict[str, Any], profile: dict[str, Any], hat_articulation: bool = True) -> str:
+    """Engine event (voice + marks) -> gold voice name (SG, HH/HHh/HO/HX)."""
     v, marks = ev["voice"], ev.get("marks") or []
     if v == "SD" and "ghost" in marks:
         return "SG"
+    if v == "HX":
+        return "HX"
     if v in profile["hat_voices"]:
+        if not hat_articulation:
+            return "HX"
         for m in marks:
             mapped = {"o": "o", "+": "+", "half": "⊕"}.get(m, m)
             if mapped in profile["hat_marks"]:
@@ -41,6 +45,8 @@ def _directions_in(bar: dict[str, Any], profile: dict[str, Any]) -> list[str]:
 
 def expand(pages: list[dict[str, Any]], profile: dict[str, Any], source: str = "omr") -> dict[str, Any]:
     """pages: [{page, bars:[schema bars], duration_s?}]. Returns {bars, pages, flags}."""
+    caps = engine_capabilities(source)
+    hat_art = caps.get("hat_articulation", True)
     linear: list[dict[str, Any]] = []
     flags: list[str] = []
     active: dict[str, Any] | None = None  # active text direction {from,to,until_mark}
@@ -48,14 +54,17 @@ def expand(pages: list[dict[str, Any]], profile: dict[str, Any], source: str = "
 
     for pg in pages:
         first_linear = len(linear)
+        pg_dropped_oor = 0
+        pg_dropped_dup = 0
         for bar in pg["bars"]:
             kind = bar["kind"]
             bflags = list(bar.get("flags") or [])
             manual = [f for f in bflags if f in MANUAL_FLAGS]
             if manual:
                 flags.append(f"page {pg['page']} bar {bar['index']}: needs manual handling {manual}")
-            for d in _directions_in(bar, profile):
-                active = None if profile["text_directions"][d]["from"] == profile["text_directions"][d]["to"] else dict(profile["text_directions"][d])
+            if caps.get("text_directions", True):
+                for d in _directions_in(bar, profile):
+                    active = None if profile["text_directions"][d]["from"] == profile["text_directions"][d]["to"] else dict(profile["text_directions"][d])
             n_rep = max(1, int(bar.get("multirest_count") or 1)) if kind == "multirest" else 1
             for k in range(n_rep):
                 if kind in ("rest", "multirest"):
@@ -70,15 +79,25 @@ def expand(pages: list[dict[str, Any]], profile: dict[str, Any], source: str = "
                         conf_flags = [f"copied_from_bar_{linear[-back]['bar']}"]
                 else:
                     events, conf_flags = [], check_bar(bar)
+                    seen_ev: set[tuple[str, Fraction]] = set()
                     for e in bar["events"]:
-                        voice = resolve_voice(e, profile)
-                        if active and voice == active["from"] and active["from"] != active["to"]:
+                        sl = parse_slot(e["slot"])
+                        if sl is None or not (0 <= sl < SLOTS_PER_BAR):
+                            pg_dropped_oor += 1
+                            continue
+                        voice = resolve_voice(e, profile, hat_articulation=hat_art)
+                        # Never apply hat text directions to HX (unknown articulation)
+                        if active and voice != "HX" and voice == active["from"] and active["from"] != active["to"]:
                             if active.get("until_mark") and active["until_mark"] in _marks_as_symbols(e):
                                 active = None
                             else:
                                 voice = active["to"]
-                        sl = parse_slot(e["slot"])
-                        events.append({"slot": float(sl) if sl is not None else None, "voice": voice})
+                        ev_key = (voice, sl)
+                        if ev_key in seen_ev:
+                            pg_dropped_dup += 1
+                            continue
+                        seen_ev.add(ev_key)
+                        events.append({"slot": float(sl), "voice": voice})
                 linear.append({
                     "bar": len(linear) + 1, "page": pg["page"], "kind": kind, "events": events,
                     "flags": conf_flags + manual, "bar_on_page": bar["index"],
@@ -87,7 +106,19 @@ def expand(pages: list[dict[str, Any]], profile: dict[str, Any], source: str = "
                 })
         n_bars = len(linear) - first_linear
         dur = pg.get("duration_s")
-        page_stats.append({"page": pg["page"], "n_bars": n_bars, "first_bar": first_linear + 1, "duration_s": dur})
+        # Include upstream per-page dropped_events if provided (e.g. from omr_d.py)
+        up_drop = pg.get("dropped_events") or {}
+        page_stats.append({
+            "page": pg["page"],
+            "n_bars": n_bars,
+            "first_bar": first_linear + 1,
+            "duration_s": dur,
+            "dropped_events": {
+                "out_of_range": int(up_drop.get("out_of_range", 0)) + pg_dropped_oor,
+                "duplicate": int(up_drop.get("duplicate", 0)) + pg_dropped_dup,
+                "total": int(up_drop.get("total", 0)) + pg_dropped_oor + pg_dropped_dup,
+            },
+        })
 
     durs = [p["duration_s"] / p["n_bars"] for p in page_stats if p["duration_s"] and p["n_bars"]]
     bar_s = statistics.median(durs) if durs else None

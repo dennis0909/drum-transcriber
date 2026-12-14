@@ -12,7 +12,7 @@ SLOTS_PER_BAR = 16
 _EVENT = {
     "type": "object",
     "properties": {
-        "voice": {"type": "string", "enum": ["BD", "SD", "HH", "HF", "CR", "RD", "T1", "T2", "FT"]},
+        "voice": {"type": "string", "enum": ["BD", "SD", "HH", "HF", "HX", "CR", "RD", "T1", "T2", "FT"]},
         "slot": {"type": "string"},
         "marks": {"type": "array", "items": {"type": "string", "enum": ["ghost", "o", "+", "half"]}},
         "tuplet": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
@@ -45,6 +45,28 @@ JSON_SCHEMA = {
 }
 
 
+# Per-engine capability declaration (never per song).
+# Engines with hat_articulation=False emit upper hats as HX (unknown articulation).
+ENGINE_CAPABILITIES: dict[str, dict[str, bool]] = {
+    "D": {"hat_articulation": False, "ghost_notes": False, "text_directions": False},
+    "D_noclean": {"hat_articulation": False, "ghost_notes": False, "text_directions": False},
+    "audiveris": {"hat_articulation": False, "ghost_notes": False, "text_directions": False},
+    "A": {"hat_articulation": True, "ghost_notes": True, "text_directions": True},
+    "gold": {"hat_articulation": True, "ghost_notes": True, "text_directions": True},
+}
+
+
+def engine_capabilities(engine: str) -> dict[str, bool]:
+    """Return declared capability flags for an OMR engine name (exact match or prefix)."""
+    if engine in ENGINE_CAPABILITIES:
+        return dict(ENGINE_CAPABILITIES[engine])
+    prefix = engine.split("_", 1)[0]
+    if prefix in ENGINE_CAPABILITIES:
+        return dict(ENGINE_CAPABILITIES[prefix])
+    # Conservative default for unknown engines
+    return {"hat_articulation": True, "ghost_notes": True, "text_directions": True}
+
+
 def parse_slot(s: Any) -> Fraction | None:
     try:
         return Fraction(str(s))
@@ -72,3 +94,28 @@ def check_bar(bar: dict[str, Any], bar_slots: int = SLOTS_PER_BAR, durations: di
     if bar.get("uncertain"):
         flags.append("engine_uncertain")
     return flags
+
+
+def sanitize_bar_events(bar: dict[str, Any], bar_slots: int = SLOTS_PER_BAR) -> dict[str, int]:
+    """Drop events with slot outside [0, bar_slots) and dedupe (voice, slot) in-place.
+
+    Returns counts: {"out_of_range": int, "duplicate": int, "total": int}.
+    Call check_bar() BEFORE calling this if you want consistency flags recorded.
+    """
+    cleaned: list[dict[str, Any]] = []
+    seen: set[tuple[str, Fraction]] = set()
+    dropped_oor = 0
+    dropped_dup = 0
+    for e in bar.get("events", []):
+        sl = parse_slot(e.get("slot"))
+        if sl is None or not (0 <= sl < bar_slots):
+            dropped_oor += 1
+            continue
+        key = (e["voice"], sl)
+        if key in seen:
+            dropped_dup += 1
+            continue
+        seen.add(key)
+        cleaned.append(e)
+    bar["events"] = cleaned
+    return {"out_of_range": dropped_oor, "duplicate": dropped_dup, "total": dropped_oor + dropped_dup}

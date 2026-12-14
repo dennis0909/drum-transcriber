@@ -25,7 +25,7 @@ from bars import detect_barlines_on_page
 from common import atomic_write_json, video_work_dir
 from locks import heavy_lock
 from notation import drum_set_xml, pitch_position, profile_for_video
-from schema import SLOTS_PER_BAR, check_bar
+from schema import SLOTS_PER_BAR, check_bar, engine_capabilities, sanitize_bar_events
 
 APP = Path.home() / "Applications" / "Audiveris.app" / "Contents"
 JAVA = APP / "runtime" / "Contents" / "Home" / "bin" / "java"
@@ -87,8 +87,14 @@ def _voice_for(step: str, head: str, paren: bool, sound: str, profile: dict[str,
     return v
 
 
-def mxl_to_bars(root: ET.Element, profile: dict[str, Any]) -> tuple[list[dict[str, Any]], Counter, list[str]]:
+def mxl_to_bars(
+    root: ET.Element,
+    profile: dict[str, Any],
+    engine: str = "D",
+) -> tuple[list[dict[str, Any]], Counter, list[str]]:
     """MusicXML (first part) -> schema bars. Returns (bars, raw head counter, unmapped notes)."""
+    caps = engine_capabilities(engine)
+    hat_art = caps.get("hat_articulation", True)
     sounds = {si.get("id"): (si.findtext("instrument-name") or "") for si in root.iter("score-instrument")}
     part = root.find("part")
     bars: list[dict[str, Any]] = []
@@ -111,7 +117,7 @@ def mxl_to_bars(root: ET.Element, profile: dict[str, Any]) -> tuple[list[dict[st
                 repeat_style = None
         t = Fraction(0)
         last_onset = Fraction(0)
-        events, voice_dur, texts, notes_seen = [], Counter(), [], 0
+        events, voice_dur, texts, notes_seen, rests_seen = [], Counter(), [], 0, 0
         for el in m:
             if el.tag == "note":
                 dur = Fraction(int(el.findtext("duration") or 0), divisions) * 4  # in 16th slots
@@ -123,7 +129,10 @@ def mxl_to_bars(root: ET.Element, profile: dict[str, Any]) -> tuple[list[dict[st
                     t += dur
                     voice_dur[vid] += dur
                     last_onset = onset
-                if grace or el.find("rest") is not None:
+                if el.find("rest") is not None:
+                    rests_seen += 1
+                    continue
+                if grace:
                     continue
                 un = el.find("unpitched")
                 if un is None:
@@ -140,6 +149,9 @@ def mxl_to_bars(root: ET.Element, profile: dict[str, Any]) -> tuple[list[dict[st
                 ev = {"voice": v, "slot": str(onset), "marks": [], "tuplet": None}
                 if v == "SG":
                     ev.update(voice="SD", marks=["ghost"])
+                elif v in profile["hat_voices"] and not hat_art:
+                    # Engine lacks hat articulation capability: emit upper hats as HX
+                    ev.update(voice="HX", marks=[])
                 elif v == "HO":
                     ev.update(voice="HH", marks=["o"])
                 elif v == "HHh":
@@ -161,16 +173,28 @@ def mxl_to_bars(root: ET.Element, profile: dict[str, Any]) -> tuple[list[dict[st
                "repeat2_counter": None, "text": texts, "section_label": None, "bar_number": None, "flags": [],
                "events": events, "uncertain": []}
         bar["_durations"] = {v: d for v, d in voice_dur.items()}
+        bar["_has_glyph"] = (notes_seen > 0) or (rests_seen > 0) or (repeat_style is not None)
         bars.append(bar)
     return bars, raw, unmapped
 
 
-def _finalize(bars: list[dict[str, Any]], unmapped: list[str]) -> None:
-    for b in bars:
+def _finalize(bars: list[dict[str, Any]], unmapped: list[str], n_boxes: int | None = None) -> dict[str, int]:
+    """Attach consistency flags, drop spurious empty leading bars, and drop out-of-range/duplicate events."""
+    # Drop spurious empty leading bar (e.g., boxed section label adjacent to clef with zero note/rest glyphs)
+    while n_boxes is not None and len(bars) > n_boxes and bars and not bars[0].get("_has_glyph", True):
+        bars.pop(0)
+    dropped = {"out_of_range": 0, "duplicate": 0, "total": 0}
+    for i, b in enumerate(bars, 1):
+        b["index"] = i
         dur = b.pop("_durations", {})
+        b.pop("_has_glyph", None)
         flags = check_bar(b, SLOTS_PER_BAR, {v: d for v, d in dur.items() if d != SLOTS_PER_BAR} or None)
+        d = sanitize_bar_events(b, SLOTS_PER_BAR)
+        for k in dropped:
+            dropped[k] += d[k]
         b["uncertain"] = flags
         b["low_confidence"] = bool(flags)
+    return dropped
 
 
 def _boxes_split(gray: np.ndarray, spacing: float, scale: float, boxes: dict[str, Any]) -> list[tuple[Image.Image, int]]:
@@ -233,12 +257,10 @@ def process_page(video_id: str, page: dict[str, Any], profile: dict[str, Any], v
                     bars_all += b
                     raw_all += raw
                     unm_all += unm
-        _finalize(bars_all, unm_all)
-        for i, b in enumerate(bars_all, 1):
-            b["index"] = i
+        dropped = _finalize(bars_all, unm_all, n_boxes=n_boxes)
         res = {"variant": var, "ok": ok, "runtime_s": round(runtime, 2), "warnings": sorted(set(warns)), "scale": factors,
-               "n_measures": len(bars_all), "bars": bars_all, "raw_heads": {"|".join(k): v for k, v in raw_all.items()},
-               "unmapped": unm_all}
+               "n_measures": len(bars_all), "bars": bars_all, "dropped_events": dropped,
+               "raw_heads": {"|".join(k): v for k, v in raw_all.items()}, "unmapped": unm_all}
         tried.append({"variant": var, "ok": ok, "n_measures": len(bars_all), "runtime_s": res["runtime_s"]})
         if best is None or abs(res["n_measures"] - n_boxes) < abs(best["n_measures"] - n_boxes):
             best = res
@@ -263,10 +285,9 @@ def reparse_video(video_id: str, profile_name: str | None, engine: str = "D") ->
             if mxl.exists():
                 b, raw, unm = mxl_to_bars(_read_mxl(mxl), profile)
                 bars_all += b; raw_all += raw; unm_all += unm
-        _finalize(bars_all, unm_all)
-        for i, b in enumerate(bars_all, 1):
-            b["index"] = i
-        res.update(bars=bars_all, n_measures=len(bars_all), raw_heads={"|".join(k): v for k, v in raw_all.items()}, unmapped=unm_all)
+        dropped = _finalize(bars_all, unm_all, n_boxes=res.get("n_boxes"))
+        res.update(bars=bars_all, n_measures=len(bars_all), dropped_events=dropped,
+                   raw_heads={"|".join(k): v for k, v in raw_all.items()}, unmapped=unm_all)
         atomic_write_json(f, res)
 
 

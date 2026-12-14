@@ -74,7 +74,8 @@ $PY omr_d.py <video_id> --no-clean-left # baseline without blanking the region l
 $PY omr_d.py <video_id> --reparse       # re-convert stored .mxl after changing a profile
 .venv-omr/bin/python omr_a.py estimate <video_id>... --model claude-sonnet-5-5 --model claude-opus-5-5
 .venv-omr/bin/python omr_a.py run <video_id>... --model claude-sonnet-5-5 [--approve-usd N]   # needs ANTHROPIC_API_KEY
-$PY omr_eval.py --crops                 # reports/omr_eval.{md,json}
+$PY align.py <video_id> --bpm 140 --stems-dir <stems_dir> --engine gold|D  # page-anchored alignment + quality gate
+$PY omr_eval.py --crops                 # reports/omr_eval.{md,json} (OMR + alignment validation + downstream gap)
 ```
 
 - Audiveris: `~/Applications/Audiveris.app` (official 5.11.0 arm64 release, bundled Java 25). The per-profile `drum-set.xml` is written to `~/Library/Application Support/AudiverisLtd/audiveris/config/` before each run. No OCR language data is installed, so Audiveris returns no text (section labels, bar numbers, "H.H OPEN").

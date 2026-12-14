@@ -14,6 +14,11 @@ GOLD = {
     "CTgcCjyceuM": TABS / "mayday-sad-people" / "bars.txt",
     "ofUPpBLmfPA": TABS / "zai-chu-fa" / "bars.txt",
 }
+# Benchmark song keys and notated BPMs for downstream evaluation (data only)
+GOLD_BENCH = {
+    "CTgcCjyceuM": {"song_key": "link-song-69a363", "bpm": 135.0},
+    "ofUPpBLmfPA": {"song_key": "link-song-7a3259", "bpm": 140.0},
+}
 
 
 def gold_page_labels(path: Path) -> list[str]:

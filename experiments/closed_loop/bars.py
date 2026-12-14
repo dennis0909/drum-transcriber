@@ -11,17 +11,51 @@ from PIL import Image
 from common import detect_staff_in_frame, video_work_dir
 
 
-def _detect_page_staff_y(masked_gray: np.ndarray, expected_spacing_px: float) -> tuple[int, int, float, int, int]:
-    """Detect exact staff top/bottom y, spacing, and x_left/x_right on a single cropped page."""
+def _tighten_staff_x_span(gray: np.ndarray, staff_ys: list[float], s: float, fallback_xl: int, fallback_xr: int) -> tuple[int, int]:
+    """Tighten [x_left, x_right] to the longest continuous 5-line staff span.
+
+    Bridges only tiny gaps (<= 0.35 * s) so a white gutter separating a left-adjacent
+    section-label box (e.g. [B1], [Intro]) from the staff is never bridged into the staff.
+    """
+    H, W = gray.shape
+    hits = np.zeros(W, dtype=np.int32)
+    for y_c in staff_ys:
+        yi = int(round(y_c))
+        r0, r1 = max(0, yi - 1), min(H, yi + 2)
+        hits += np.any(gray[r0:r1, :] < 200, axis=0).astype(np.int32)
+    xs = np.flatnonzero(hits >= 4)
+    if len(xs) == 0:
+        return fallback_xl, fallback_xr
+    max_gap = max(3, int(round(0.35 * s)))
+    runs: list[tuple[int, int]] = []
+    rs = int(xs[0])
+    prev = rs
+    for x in xs[1:]:
+        xi = int(x)
+        if xi - prev > max_gap:
+            runs.append((rs, prev))
+            rs = xi
+        prev = xi
+    runs.append((rs, prev))
+    best = max(runs, key=lambda r: r[1] - r[0])
+    return int(best[0]), int(best[1])
+
+
+def _detect_page_staff_y(masked_gray: np.ndarray, expected_spacing_px: float) -> tuple[int, int, float, int, int, list[float]]:
+    """Detect exact staff top/bottom y, spacing, x_left/x_right, and 5 staff_ys on a cropped page."""
     H, W = masked_gray.shape
     det = detect_staff_in_frame(masked_gray, expected_spacing_px=expected_spacing_px)
     if det is not None:
+        staff_ys = [float(y) for y in det["staff_ys"]]
+        s = float(det["spacing_px"])
+        xl, xr = _tighten_staff_x_span(masked_gray, staff_ys, s, int(det["x_left_px"]), int(det["x_right_px"]))
         return (
-            int(round(det["staff_ys"][0])),
-            int(round(det["staff_ys"][4])),
-            float(det["spacing_px"]),
-            int(det["x_left_px"]),
-            int(det["x_right_px"]),
+            int(round(staff_ys[0])),
+            int(round(staff_ys[4])),
+            s,
+            xl,
+            xr,
+            staff_ys,
         )
     # Fallback (e.g., dense multi-rest covering middle line): find darkest rows spanning >40% width
     row_dark = np.mean(masked_gray < 180, axis=1)
@@ -31,15 +65,78 @@ def _detect_page_staff_y(masked_gray: np.ndarray, expected_spacing_px: float) ->
         # Clamp to ~4*s if outlier
         if sy1 - sy0 > 5.5 * expected_spacing_px:
             sy1 = min(H - 1, int(round(sy0 + 4.0 * expected_spacing_px)))
+        staff_ys = [sy0 + k * (sy1 - sy0) / 4.0 for k in range(5)]
         col_dark = np.mean(masked_gray[sy0 : sy1 + 1, :] < 180, axis=0)
         xs = np.where(col_dark > 0.25)[0]
         xl = int(xs[0]) if len(xs) else 0
         xr = int(xs[-1]) if len(xs) else W - 1
-        return sy0, sy1, expected_spacing_px, xl, xr
+        xl, xr = _tighten_staff_x_span(masked_gray, staff_ys, expected_spacing_px, xl, xr)
+        return sy0, sy1, expected_spacing_px, xl, xr, staff_ys
     # Last resort: centered estimate
     cy = H // 2
     half = int(round(2.0 * expected_spacing_px))
-    return max(0, cy - half), min(H - 1, cy + half), expected_spacing_px, 0, W - 1
+    sy0, sy1 = max(0, cy - half), min(H - 1, cy + half)
+    staff_ys = [sy0 + k * (sy1 - sy0) / 4.0 for k in range(5)]
+    return sy0, sy1, expected_spacing_px, 0, W - 1, staff_ys
+
+
+def _has_staff_evidence_on_both_sides(
+    masked_gray: np.ndarray,
+    staff_ys: list[float],
+    bx0: float,
+    bx1: float,
+    s: float,
+) -> bool:
+    """Verify 5-line staff presence on both the left and right sides inside [bx0, bx1]."""
+    H, W = masked_gray.shape
+    bw = bx1 - bx0
+    pad_in = max(2, int(round(0.20 * s)))
+    side_w = min(max(6, int(round(2.5 * s))), max(4, int(round(0.35 * bw))))
+    l0 = max(0, int(round(bx0)) + pad_in)
+    l1 = min(W, l0 + side_w)
+    r1 = min(W, int(round(bx1)) - pad_in)
+    r0 = max(0, r1 - side_w)
+    if l1 <= l0 + 1 or r1 <= r0 + 1:
+        return False
+
+    for a, b in ((l0, l1), (r0, r1)):
+        lines_ok = 0
+        for y_c in staff_ys:
+            yi = int(round(y_c))
+            y_lo, y_hi = max(0, yi - 1), min(H, yi + 2)
+            # Staff line is dark (< 200) on >= 50% of columns in this side slice
+            if float(np.mean(np.any(masked_gray[y_lo:y_hi, a:b] < 200, axis=0))) >= 0.50:
+                lines_ok += 1
+        if lines_ok < 4:
+            return False
+    return True
+
+
+def _has_notation_glyph(
+    ink_nostaff: np.ndarray,
+    ny0: int,
+    ny1: int,
+    bx0: float,
+    bx1: float,
+    s: float,
+    is_first_bar: bool,
+) -> bool:
+    """Verify [bx0, bx1] contains at least one notehead, rest, or repeat-like glyph."""
+    W = ink_nostaff.shape[1]
+    pad_l = max(3, int(round((2.0 if is_first_bar else 0.35) * s)))
+    pad_r = max(3, int(round(0.35 * s)))
+    a = min(W - 1, int(round(bx0)) + pad_l)
+    b = min(W, int(round(bx1)) - pad_r)
+    if b <= a + 2:
+        # Narrow bar fallback: only skip barline thickness
+        a = min(W - 1, int(round(bx0)) + max(2, int(round(0.35 * s))))
+        b = min(W, int(round(bx1)) - max(2, int(round(0.35 * s))))
+    if b <= a:
+        return False
+    roi = ink_nostaff[ny0:ny1, a:b]
+    # A single notehead / whole rest / repeat slash covers >= ~0.20 * s^2 dark pixels after staff removal
+    ink_area = float(np.count_nonzero(roi > 0.25))
+    return ink_area >= max(16.0, 0.20 * s * s)
 
 
 def detect_barlines_on_page(
@@ -48,7 +145,7 @@ def detect_barlines_on_page(
 ) -> dict[str, Any]:
     """Detect vertical barlines spanning all 5 staff lines and build bar boxes [x0, x1]."""
     H, W = masked_gray.shape
-    sy0, sy1, s, x_left, x_right = _detect_page_staff_y(masked_gray, expected_spacing_px)
+    sy0, sy1, s, x_left, x_right, staff_ys = _detect_page_staff_y(masked_gray, expected_spacing_px)
     staff_h = max(1, sy1 - sy0 + 1)
 
     # Vertical dark coverage spanning [sy0..sy1]
@@ -137,30 +234,41 @@ def detect_barlines_on_page(
     ny1 = min(H, int(round(sy1 + 2.5 * s)))
 
     bars = []
+    valid_boundaries: list[float] = []
     for i in range(len(boundaries) - 1):
         bx0 = boundaries[i]
         bx1 = boundaries[i + 1]
+        is_first = len(bars) == 0
+        if not _has_staff_evidence_on_both_sides(masked_gray, staff_ys, bx0, bx1, s):
+            continue
+        if not _has_notation_glyph(ink_nostaff, ny0, ny1, bx0, bx1, s, is_first_bar=is_first):
+            continue
         a = min(W - 1, int(round(bx0 + max(3.0, 0.35 * s))))
         c = min(W, int(round(min(bx1 - 2.0, bx0 + 4.0 * s))))
         x_beat1 = bx0
-        if i > 0 and c > a:
+        if len(bars) > 0 and c > a:
             col_ink = ink_nostaff[ny0:ny1, a:c].sum(axis=0)
             hits = np.where(col_ink > 0.35 * s)[0]
             if len(hits) > 0:
                 x_beat1 = float(a + int(hits[0]))
+        if not valid_boundaries:
+            valid_boundaries.append(bx0)
+        valid_boundaries.append(bx1)
         bars.append({
-            "bar_on_page": i,
+            "bar_on_page": len(bars),
             "x0": round(bx0, 1),
             "x1": round(bx1, 1),
             "x_beat1": round(x_beat1, 1),
         })
+    if not valid_boundaries:
+        valid_boundaries = boundaries
     return {
         "staff_y0": sy0,
         "staff_y1": sy1,
         "spacing_px": round(s, 2),
         "x_left": x_left,
         "x_right": x_right,
-        "barlines_x": [round(x, 1) for x in boundaries],
+        "barlines_x": [round(x, 1) for x in valid_boundaries],
         "bars": bars,
     }
 
