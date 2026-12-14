@@ -1,0 +1,39 @@
+name: hgdrums
+channels: ["H.G Drums"]
+voices:
+  BD: {step: F4, head: normal}
+  SD: {step: C5, head: normal}
+  SG: {step: C5, head: normal, parenthesized: true}
+  T1: {step: E5, head: normal}
+  T2: {step: D5, head: normal}
+  FT: {step: A4, head: normal}
+  HH: {step: G5, head: x}
+  CR: {step: A5, head: circled-x}
+  HF: {step: D4, head: x}
+hat_marks: {"o": HO, "+": HH}
+hat_voices: [HH, HHh, HO, HX]
+# "H.H OPEN": following plain x hats are open until a "+" appears; "CYM": following circled-x eighths are crash
+text_directions:
+  "H.H OPEN": {from: HH, to: HO, until_mark: "+"}
+  "CYM": {from: CR, to: CR, until_text: "H.H OPEN"}
+repeats:
+  one_bar: "single-bar % slash"
+  two_bar: "double slash with two dots centred on a barline"
+  multirest: "thick horizontal bar with a number above"
+bar_numbers: true
+section_labels: ""
+ignore: ["blue playback cursor", "magenta wrap arrow at the right edge", "flams are grace notes: record the main note only"]
+audiveris:
+  BD: {motif: oval, sound: Bass_Drum_1}
+  SD: {motif: oval, sound: Acoustic_Snare}
+  SG: {motif: oval, sound: Acoustic_Snare}
+  T1: {motif: oval, sound: Hi_Mid_Tom}
+  T2: {motif: oval, sound: Low_Mid_Tom}
+  FT: {motif: oval, sound: High_Floor_Tom}
+  HH: {motif: cross, sound: Closed_Hi_Hat}
+  CR: {motif: circle, sound: Crash_Cymbal_1}
+  HF: {motif: cross, sound: Pedal_Hi_Hat}
+musicxml_notehead: {normal: normal, x: x, circle-x: circled-x, cross: x}
+# Audiveris has no circled-x motif: it exports the ⊗ head as a plain x notehead (instrument Crash_Cymbal_1)
+audiveris_head_alias: {circled-x: x}
+hat_sounds: {Open_Hi_Hat: HO, Closed_Hi_Hat: HH}

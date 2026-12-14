@@ -1,0 +1,40 @@
+name: drummerfrank
+channels: ["DrummerFrank"]
+# Staff: bottom line E4, top line F5. `step` is scientific pitch name of the head position.
+voices:
+  BD: {step: F4, head: normal}
+  SD: {step: C5, head: normal}
+  SG: {step: C5, head: normal, parenthesized: true}
+  T1: {step: E5, head: normal}
+  T2: {step: D5, head: normal}
+  FT: {step: A4, head: normal}
+  HH: {step: G5, head: x}
+  CR: {step: A5, head: x}
+  HF: {step: D4, head: x}
+# Articulation mark printed above a hat head -> voice
+hat_marks: {"o": HO, "+": HH, "⊕": HHh}
+hat_voices: [HH, HHh, HO, HX]
+# Text directions: from the direction on, heads of voice `from` become `to` until `until_mark` or `until_text`
+text_directions: {}
+repeats:
+  one_bar: "single-bar % slash"
+  two_bar: "double slash with two dots centred on a barline, often with a counter above"
+  multirest: "thick horizontal bar with a number above"
+bar_numbers: false
+section_labels: "boxed text (Intro, A1, Pre, B1, Solo, Outro)"
+ignore: ["flams are recorded as the main note only", "accents are ignored"]
+# Audiveris drum-set.xml: voice -> (motif, sound); pitch-position is derived from `step`
+audiveris:
+  BD: {motif: oval, sound: Bass_Drum_1}
+  SD: {motif: oval, sound: Acoustic_Snare}
+  SG: {motif: oval, sound: Acoustic_Snare}
+  T1: {motif: oval, sound: Hi_Mid_Tom}
+  T2: {motif: oval, sound: Low_Mid_Tom}
+  FT: {motif: oval, sound: High_Floor_Tom}
+  HH: {motif: cross, sound: Closed_Hi_Hat}
+  CR: {motif: cross, sound: Crash_Cymbal_1}
+  HF: {motif: cross, sound: Pedal_Hi_Hat}
+# MusicXML <notehead> value -> head class (None/absent tag = normal)
+musicxml_notehead: {normal: normal, x: x, circle-x: circled-x, cross: x}
+# Audiveris instrument (sound) names that refine a hat voice
+hat_sounds: {Open_Hi_Hat: HO, Closed_Hi_Hat: HH}
