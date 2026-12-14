@@ -1,4 +1,5 @@
 import type {
+  BatchResponse,
   DrumKitOption,
   JobState,
   LibraryState,
@@ -122,6 +123,43 @@ export function uploadAudioJob(
     method: "POST",
     body: form,
   });
+}
+
+export interface BatchFileItem {
+  file: File;
+  title: string;
+}
+
+export interface BatchUrlItem {
+  url: string;
+  title: string;
+}
+
+export function submitBatch(
+  files: BatchFileItem[],
+  urls: BatchUrlItem[],
+  bpmHint: "auto" | "1x" | "2x",
+  allowDuplicates: boolean
+): Promise<BatchResponse> {
+  const form = new FormData();
+  for (const f of files) form.append("files", f.file);
+  form.append("file_titles", JSON.stringify(files.map((f) => f.title.trim())));
+  form.append("urls", urls.map((u) => u.url.trim()).join("\n"));
+  form.append(
+    "url_titles",
+    JSON.stringify(Object.fromEntries(urls.filter((u) => u.title.trim()).map((u) => [u.url.trim(), u.title.trim()])))
+  );
+  form.append("bpm_hint", bpmHint);
+  form.append("allow_duplicates", allowDuplicates ? "true" : "false");
+  return jsonFetch<BatchResponse>("/api/jobs/batch", { method: "POST", body: form });
+}
+
+export function fetchJobs(batchId: string): Promise<JobState[]> {
+  return jsonFetch<JobState[]>(`/api/jobs?batch_id=${encodeURIComponent(batchId)}`);
+}
+
+export function cancelJob(jobId: string): Promise<JobState> {
+  return jsonFetch<JobState>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
 }
 
 export function submitUrlJob(

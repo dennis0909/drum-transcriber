@@ -935,8 +935,11 @@ export function App() {
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
           {showIngest || !selectedId ? (
             <IngestPanel
-              onJobCompleted={(projectId) => {
-                notify("新歌曲鼓譜分析完成！");
+              onSongDone={(job) => {
+                notify(`《${job.title}》鼓譜分析完成！`);
+                void fetchSongs().then(setSongs).catch(() => undefined);
+              }}
+              onOpenSong={(projectId) => {
                 void refreshLibrary(projectId);
               }}
             />

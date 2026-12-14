@@ -153,7 +153,7 @@ export interface JobState {
   project_id: string;
   title: string;
   source_type: "upload" | "url" | "drum_track" | "stems_pack" | "instruments";
-  status: "queued" | "running" | "done" | "error";
+  status: "queued" | "running" | "done" | "error" | "cancelled";
   stage: number;
   total_stages: number;
   progress: number;
@@ -161,6 +161,23 @@ export interface JobState {
   error?: string | null;
   created_at: number;
   updated_at: number;
+  batch_id?: string | null;
+  /** 1 = next to run; only while queued. */
+  queue_position?: number | null;
+  /** Picked up by the worker but another analysis holds the heavy-work lock. */
+  waiting_for_lock?: boolean;
+}
+
+export interface RejectedItem {
+  name: string;
+  reason: string;
+  existing_project_id?: string | null;
+}
+
+export interface BatchResponse {
+  batch_id: string;
+  accepted: JobState[];
+  rejected: RejectedItem[];
 }
 
 export interface RenderBarBox {
