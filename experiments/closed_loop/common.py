@@ -329,27 +329,33 @@ def detect_staff_in_frame(
     best: dict[str, Any] | None = None
     best_score = -1.0
 
-    # Search candidate 5-line arithmetic progressions among detected peaks
+    # Search candidate 5-line arithmetic progressions among detected peaks.
+    # Anchor on first-and-last pair (y0, y4) so s_est = (y4 - y0) / 4 averages out
+    # per-line rounding jitter instead of amplifying first-gap quantization error 4x.
+    # Any 5-line group with max_spacing_rel_err <= 0.15 has intermediate peaks within
+    # <= 0.30 * s_est of y0 + k * s_est, so 0.35 * s_est is both complete and relative.
     n_peaks = len(peaks)
     for i in range(n_peaks - 4):
         y0, p0 = peaks[i]
-        for j in range(i + 1, n_peaks - 3):
-            y1, p1 = peaks[j]
-            s_est = y1 - y0
-            if s_est < s_min * 0.85:
+        for e in range(i + 4, n_peaks):
+            y4, p4 = peaks[e]
+            s_est = (y4 - y0) / 4.0
+            if s_est < s_min * 0.90:
                 continue
-            if s_est > s_max * 1.15:
+            if s_est > s_max * 1.10:
                 break
 
-            chosen_ys = [y0, y1]
-            chosen_ps = [p0, p1]
+            chosen_ys = [y0]
+            chosen_ps = [p0]
+            prev_idx = i
             ok = True
-            for k in range(2, 5):
+            for k in (1, 2, 3):
                 target = y0 + k * s_est
-                # Find closest peak to target
                 best_idx = -1
-                best_err = s_est * 0.25
-                for m in range(j + 1, n_peaks):
+                best_err = s_est * 0.35
+                # Reserve enough peaks after m for the remaining intermediate lines before e
+                max_m = e - (3 - k)
+                for m in range(prev_idx + 1, max_m):
                     err = abs(peaks[m][0] - target)
                     if err < best_err:
                         best_err = err
@@ -361,9 +367,12 @@ def detect_staff_in_frame(
                     break
                 chosen_ys.append(peaks[best_idx][0])
                 chosen_ps.append(peaks[best_idx][1])
+                prev_idx = best_idx
 
             if not ok:
                 continue
+            chosen_ys.append(y4)
+            chosen_ps.append(p4)
 
             diffs = [chosen_ys[k + 1] - chosen_ys[k] for k in range(4)]
             s_mean = float(np.mean(diffs))

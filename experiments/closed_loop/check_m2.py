@@ -19,6 +19,7 @@ import numpy as np
 
 from common import REPO_ROOT, REPORTS_DIR, WORK_DIR, load_config, load_manifest
 from loop import run_for_video
+from test_staff import run_all_staff_tests
 
 REF_VIDEO_DIR = REPO_ROOT / "experiments" / "adt_benchmark" / "reference_video"
 REF_BAR_STARTS_PATH = REPO_ROOT / "experiments" / "adt_benchmark" / "out" / "link-song-7a3259" / "ref_bar_starts.json"
@@ -254,10 +255,21 @@ def check_d() -> dict[str, Any]:
     }
 
 
-def print_table(a: dict[str, Any], b: dict[str, Any], c: dict[str, Any], d: dict[str, Any]) -> None:
+def print_table(
+    a: dict[str, Any],
+    b: dict[str, Any],
+    c: dict[str, Any],
+    d: dict[str, Any],
+    u: dict[str, Any] | None = None,
+) -> None:
     print("=" * 88)
     print(f"{'Test':<6} {'Video / Scope':<18} {'Status':<8} {'Key Measured Numbers'}")
     print("-" * 88)
+    if u is not None:
+        print(
+            f"{'Unit':<6} {'Staff detection':<18} {'PASS' if u['pass'] else 'FAIL':<8} "
+            f"synthetic={u['synthetic_passed']}/{u['synthetic_total']} real={u['real_passed']}/{u['real_total']}"
+        )
     print(
         f"{'A':<6} {'CTgcCjyceuM':<18} {'PASS' if a['pass'] else 'FAIL':<8} "
         f"pages={a.get('page_count')}/29 splits=({a.get('split_27_25_found')},{a.get('split_155_25_found')}) "
@@ -332,15 +344,16 @@ def main() -> None:
             vp = REF_VIDEO_DIR / f"{vid}.mp4"
             run_for_video(vid, cfg, stages=("screen", "fetch", "pages", "cursor"), local_video=vp, force=args.force)
 
+    u = run_all_staff_tests()
     a = check_a()
     b = check_b()
     c = check_c()
     d = check_d()
-    print_table(a, b, c, d)
+    print_table(a, b, c, d, u=u)
 
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
-        args.json_out.write_text(json.dumps({"A": a, "B": b, "C": c, "D": d}, indent=2) + "\n", encoding="utf-8")
+        args.json_out.write_text(json.dumps({"Unit": u, "A": a, "B": b, "C": c, "D": d}, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
