@@ -544,3 +544,132 @@ def test_beat_tracker_reads_m4a(tmp_path: Path) -> None:
     assert y.ndim == 2 and y.shape[1] == 2
     assert abs(y.shape[0] - len(t)) < 0.05 * sr
     assert float(np.sqrt(np.mean(y ** 2))) > 0.05
+
+
+def test_song_form_segmentation_labels_verse_chorus(tmp_path: Path) -> None:
+    from app.pipeline.stage2_structure import _segment_song_structure
+
+    sr = 22050
+    bar_dur = 2.0
+    n_bars = 64
+    y = np.zeros(int(n_bars * bar_dur * sr), dtype=np.float32)
+
+    # Distinct harmonic progressions, spectral tilt, and dynamics per song section
+    prog_verse = [(220.0, 261.63, 329.63), (174.61, 220.0, 261.63), (261.63, 329.63, 392.0), (196.0, 246.94, 293.66)]
+    prog_chorus = [(293.66, 369.99, 440.0), (220.0, 277.18, 329.63), (246.94, 293.66, 369.99), (196.0, 246.94, 293.66)]
+    prog_bridge = [(174.61, 207.65, 261.63), (233.08, 293.66, 349.23), (155.56, 196.0, 233.08), (207.65, 261.63, 311.13)]
+    prog_outro = [(164.81, 196.0, 246.94), (130.81, 164.81, 196.0), (146.83, 185.0, 220.0), (246.94, 311.13, 369.99)]
+
+    def _fill_bars(start_bar: int, end_bar: int, prog, amp: float, harmonics: int) -> None:
+        t_bar = np.arange(int(bar_dur * sr), dtype=np.float64) / sr
+        for bi in range(start_bar, end_bar):
+            freqs = prog[(bi - start_bar) % len(prog)]
+            sig = np.zeros_like(t_bar)
+            for f in freqs:
+                for h in range(1, harmonics + 1):
+                    sig += (1.0 / h) * np.sin(2.0 * np.pi * (f * h) * t_bar)
+            sig /= max(1e-6, float(np.max(np.abs(sig))))
+            i0 = int(bi * bar_dur * sr)
+            y[i0 : i0 + len(t_bar)] = (amp * sig).astype(np.float32)
+
+    _fill_bars(4, 12, prog_verse, amp=0.08, harmonics=1)
+    _fill_bars(12, 20, prog_chorus, amp=0.30, harmonics=4)
+    _fill_bars(20, 28, prog_verse, amp=0.09, harmonics=1)
+    _fill_bars(28, 36, prog_chorus, amp=0.31, harmonics=4)
+    _fill_bars(36, 44, prog_bridge, amp=0.16, harmonics=2)
+    _fill_bars(44, 52, prog_chorus, amp=0.32, harmonics=4)
+    _fill_bars(52, 60, prog_outro, amp=0.18, harmonics=3)
+
+    wav = tmp_path / "song_form.wav"
+    sf.write(wav, y, sr)
+
+    bar_frames: list[dict] = []
+    for idx in range(n_bars):
+        bnum = idx + 1
+        t0 = idx * bar_dur
+        t1 = t0 + bar_dur
+        is_tacet = idx < 4 or idx >= 60
+        in_chorus = (12 <= idx < 20) or (28 <= idx < 36) or (44 <= idx < 52)
+        in_bridge = 36 <= idx < 44
+        if is_tacet:
+            rms_db, dyn, feel, hh_r, rd_r, cr_r = -90.0, "p", "tacet", 0.0, 0.0, 0.0
+        elif in_chorus:
+            rms_db, dyn, feel, hh_r, rd_r, cr_r = -12.0, "ff", "standard", 0.06, 0.01, 0.04
+        elif in_bridge:
+            rms_db, dyn, feel, hh_r, rd_r, cr_r = -20.0, "mf", "half_time", 0.03, 0.01, 0.005
+        else:
+            rms_db, dyn, feel, hh_r, rd_r, cr_r = -24.0, "mp", "standard", 0.03, 0.01, 0.002
+
+        bar_frames.append(
+            {
+                "bar": bnum,
+                "start_sec": t0,
+                "end_sec": t1,
+                "beat_times": [t0 + k * 0.5 for k in range(4)],
+                "local_bpm": 120.0,
+                "is_tacet": is_tacet,
+                "drums_rms_db": rms_db,
+                "hh_rms": hh_r,
+                "ride_rms": rd_r,
+                "crash_rms": cr_r,
+                "dynamics": dyn,
+                "feel": feel,
+            }
+        )
+
+    sections = _segment_song_structure(wav, bar_frames)
+    assert sections
+    assert sections[0].code == "Intro"
+    assert sections[-1].code == "Outro"
+
+    choruses = [s for s in sections if s.code.startswith("Chorus")]
+    verses = [s for s in sections if s.code.startswith("Verse")]
+    assert len(choruses) >= 2, f"Expected >=2 choruses, got {[s.code for s in sections]}"
+    assert len(verses) >= 2, f"Expected >=2 verses, got {[s.code for s in sections]}"
+
+    named_codes = [s.code for s in sections if s.code not in ("Intro", "Break", "Outro")]
+    assert len(named_codes) == len(set(named_codes)), f"Duplicate section codes: {named_codes}"
+
+    outro_indices = [i for i, s in enumerate(sections) if s.code == "Outro" and s.feel != "tacet"]
+    if outro_indices:
+        first_outro = outro_indices[0]
+        assert not any(s.code.startswith("Verse") for s in sections[first_outro + 1 :])
+
+
+def test_pdf_renders_song_form_section_pills() -> None:
+    from app.pipeline.stage5_pdf import render_score_html, render_score_systems_payload
+
+    if not REAL_PROJECT.exists():
+        pytest.skip("xiangyang-sen benchmark project missing")
+
+    sc = ScoreDocument.model_validate_json((REAL_PROJECT / "score.json").read_text(encoding="utf-8")).model_copy(deep=True)
+    sample_roles = [
+        ("Intro", "前奏 (無鼓)"),
+        ("Verse 1", "主歌 1"),
+        ("Pre-Chorus 1", "導歌 1"),
+        ("Chorus 1", "副歌 1"),
+        ("Bridge", "橋段"),
+        ("Interlude", "間奏"),
+        ("Outro", "尾奏"),
+    ]
+    for idx, sec in enumerate(sc.sections):
+        code, name = sample_roles[idx % len(sample_roles)]
+        if idx >= len(sample_roles) and code not in ("Intro", "Break", "Outro"):
+            code = f"{code}-{idx}"
+        sec.code = code
+        sec.name = name
+        for b in sc.bars:
+            if sec.start_bar <= b.bar <= sec.end_bar:
+                b.section_code = code
+
+    html_out = render_score_html(sc)
+    payload = render_score_systems_payload(sc)
+    assert "Pre-Chorus 1" in html_out
+    assert "Chorus 1" in html_out
+    assert "#b45309" in html_out
+
+    all_svgs = "\n".join(sys_obj["svg"] for sys_obj in payload["systems"])
+    assert "Pre-Chorus 1" in all_svgs
+    assert "Chorus 1" in all_svgs
+    assert 'fill="#b45309"' in all_svgs
+    assert 'width="90.8"' in all_svgs  # Pre-Chorus 1 pill widens dynamically past 44px

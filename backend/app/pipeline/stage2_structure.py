@@ -14,6 +14,7 @@ import scipy.ndimage
 import scipy.signal
 import soundfile as sf
 import torch
+from sklearn.cluster import AgglomerativeClustering
 
 from app.models.score import BeatPoint, ScoreMeta, SectionInfo
 from app.pipeline.stage3_transcribe import swell_envelope_db
@@ -652,59 +653,377 @@ def _compute_bar_activity_and_feel(
         b["feel"] = f
 
 
-def _section_letter(idx: int) -> str:
-    """Return Excel-style section code (A..Z, AA, AB...) without wrap-around duplicates."""
-    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    if idx < len(letters):
-        return letters[idx]
-    return letters[idx // len(letters) - 1] + letters[idx % len(letters)]
+_ROLE_ZH: dict[str, str] = {
+    "Intro": "前奏",
+    "Verse": "主歌",
+    "Pre-Chorus": "導歌",
+    "Chorus": "副歌",
+    "Bridge": "橋段",
+    "Interlude": "間奏",
+    "Break": "過門休止",
+    "Outro": "尾奏",
+}
+
+_FIXED_SECTION_ROLES = frozenset({"Intro", "Break", "Outro"})
+
+
+def _zscore_active(arr: np.ndarray, active_idx: list[int]) -> np.ndarray:
+    """Standardize array rows relative to active drum bars."""
+    sub = arr[active_idx]
+    mu = np.mean(sub, axis=0, keepdims=True)
+    sd = np.std(sub, axis=0, keepdims=True) + 1e-6
+    return (arr - mu) / sd
+
+
+def _checkerboard_novelty(ssm: np.ndarray, half_win: int) -> np.ndarray:
+    """Compute Gaussian-tapered Foote checkerboard novelty along a self-similarity matrix diagonal."""
+    n = ssm.shape[0]
+    nov = np.zeros(n, dtype=np.float64)
+    if half_win < 1 or n < 2 * half_win + 1:
+        return nov
+    kern = np.ones((2 * half_win, 2 * half_win), dtype=np.float64)
+    kern[:half_win, half_win:] = -1.0
+    kern[half_win:, :half_win] = -1.0
+    idx_k = np.arange(2 * half_win) - (half_win - 0.5)
+    gx, gy = np.meshgrid(idx_k, idx_k)
+    kern *= np.exp(-(gx ** 2 + gy ** 2) / (2.0 * (half_win * 0.75) ** 2))
+    for i in range(half_win, n - half_win):
+        nov[i] = float(np.sum(ssm[i - half_win : i + half_win, i - half_win : i + half_win] * kern))
+    return np.maximum(0.0, nov)
+
+
+def _chroma_seq_similarity(ca: np.ndarray, cb: np.ndarray) -> float:
+    """Best sliding-window bar-by-bar centered-chroma cosine similarity between two segments."""
+    short_c, long_c = (ca, cb) if len(ca) <= len(cb) else (cb, ca)
+    w = len(short_c)
+    if w < 2:
+        ma = np.mean(ca, axis=0)
+        mb = np.mean(cb, axis=0)
+        denom = float(np.linalg.norm(ma) * np.linalg.norm(mb)) + 1e-8
+        return max(0.0, float(np.dot(ma, mb) / denom))
+
+    best = -1.0
+    for off in range(len(long_c) - w + 1):
+        val = float(np.mean(np.sum(short_c * long_c[off : off + w], axis=1)))
+        if val > best:
+            best = val
+    max_sh = 2 if w >= 6 else (1 if w >= 4 else 0)
+    for sh in range(1, max_sh + 1):
+        damp = 0.96 ** sh
+        v1 = float(np.mean(np.sum(short_c[sh:] * long_c[: w - sh], axis=1))) * damp
+        v2 = float(np.mean(np.sum(short_c[: w - sh] * long_c[sh:w], axis=1))) * damp
+        if v1 > best:
+            best = v1
+        if v2 > best:
+            best = v2
+    return max(0.0, best)
+
+
+def _assign_song_form_roles(
+    segs: list[dict],
+    bar_frames: list[dict],
+    active_count: int,
+    mix_z: np.ndarray,
+    drum_z: np.ndarray,
+    cymbal_modes: list[str],
+    C_norm: np.ndarray,
+    T_norm: np.ndarray,
+) -> list[dict]:
+    """Cluster active segments by harmonic/timbral similarity and label musical song-form roles."""
+    act_seg_idxs = [idx for idx, s in enumerate(segs) if not s["is_tacet"]]
+    m_act = len(act_seg_idxs)
+    if m_act >= 2:
+        sim_mat = np.eye(m_act, dtype=np.float64)
+        for a_i in range(m_act):
+            sa = segs[act_seg_idxs[a_i]]
+            ca = C_norm[sa["i0"] : sa["i1"] + 1]
+            ta = np.mean(T_norm[sa["i0"] : sa["i1"] + 1], axis=0)
+            ta /= np.linalg.norm(ta) + 1e-8
+            for b_i in range(a_i + 1, m_act):
+                sb = segs[act_seg_idxs[b_i]]
+                cb = C_norm[sb["i0"] : sb["i1"] + 1]
+                tb = np.mean(T_norm[sb["i0"] : sb["i1"] + 1], axis=0)
+                tb /= np.linalg.norm(tb) + 1e-8
+
+                sim_c = _chroma_seq_similarity(ca, cb)
+                sim_t = max(0.0, float(np.dot(ta, tb)))
+                dmix = abs(sa["z_mix"] - sb["z_mix"])
+                sim_e = float(np.exp(-dmix / 1.15))
+                e_gate = float(np.exp(-max(0.0, dmix - 0.85) / 0.75))
+                feel_pen = 0.85 if sa["feel"] != sb["feel"] else 1.0
+                s_ab = float(np.clip(feel_pen * e_gate * (0.58 * sim_c + 0.22 * sim_t + 0.20 * sim_e), 0.0, 1.0))
+                sim_mat[a_i, b_i] = sim_mat[b_i, a_i] = s_ab
+
+        dist_mat = np.clip(1.0 - sim_mat, 0.0, 1.0)
+        np.fill_diagonal(dist_mat, 0.0)
+        clu = AgglomerativeClustering(
+            n_clusters=None,
+            metric="precomputed",
+            linkage="average",
+            distance_threshold=0.50,
+        )
+        labels = clu.fit_predict(dist_mat)
+        for a_i, lbl in enumerate(labels):
+            segs[act_seg_idxs[a_i]]["cid"] = int(lbl)
+    elif m_act == 1:
+        segs[act_seg_idxs[0]]["cid"] = 0
+
+    act_segs = [s for s in segs if not s["is_tacet"]]
+    if not act_segs:
+        for idx, s in enumerate(segs):
+            s["role"] = "Intro" if idx == 0 else ("Outro" if idx == len(segs) - 1 else "Break")
+        return segs
+
+    by_cid: dict[int, list[int]] = {}
+    for ai, s in enumerate(act_segs):
+        by_cid.setdefault(s["cid"], []).append(ai)
+
+    def _is_bookend_only(cid: int) -> bool:
+        idxs = by_cid[cid]
+        return all(act_segs[k]["pos_mid"] < 0.14 or act_segs[k]["pos_mid"] > 0.82 for k in idxs)
+
+    repeating = [
+        cid
+        for cid, idxs in by_cid.items()
+        if len(idxs) >= 2 and sum(act_segs[k]["len"] for k in idxs) >= 6 and not _is_bookend_only(cid)
+    ]
+    truly_repeating = [
+        cid for cid in repeating if any(b - a >= 2 for a, b in zip(by_cid[cid], by_cid[cid][1:]))
+    ]
+    cand_ch = truly_repeating or repeating
+
+    chorus_cid: Optional[int] = None
+    if cand_ch:
+        def _c_score(cid: int) -> float:
+            idxs = by_cid[cid]
+            e_comb = float(np.mean([act_segs[k]["energy"] for k in idxs]))
+            e_mix = float(np.mean([act_segs[k]["z_mix"] for k in idxs]))
+            cd = float(np.mean([act_segs[k]["cym_drive"] for k in idxs]))
+            tot_b = sum(act_segs[k]["len"] for k in idxs)
+            cov = tot_b / max(1, active_count)
+            has_late = 1.0 if max(act_segs[k]["pos_mid"] for k in idxs) >= 0.45 else 0.0
+            starts_early_pen = -0.65 if act_segs[idxs[0]]["pos_mid"] < 0.12 else 0.0
+            n_body = sum(1 for k in idxs if 0.12 <= act_segs[k]["pos_mid"] <= 0.88)
+            return (
+                1.55 * e_comb
+                + 0.70 * e_mix
+                + 0.40 * cd
+                + 0.35 * min(cov, 0.40)
+                + 0.35 * has_late
+                + 0.10 * min(n_body, 3)
+                + starts_early_pen
+            )
+
+        chorus_cid = max(cand_ch, key=_c_score)
+        best_ch_mix = float(np.mean([act_segs[k]["z_mix"] for k in by_cid[chorus_cid]]))
+        max_int_mix = max(
+            (s["z_mix"] for s in act_segs if 0.15 <= s["pos_mid"] <= 0.88 and s["len"] >= 4),
+            default=best_ch_mix,
+        )
+        if best_ch_mix < -0.15 and max_int_mix - best_ch_mix > 0.65:
+            chorus_cid = None
+
+    if chorus_cid is None:
+        cands = [ai for ai, s in enumerate(act_segs) if s["len"] >= 4 and 0.15 <= s["pos_mid"] <= 0.88] or list(
+            range(len(act_segs))
+        )
+        best_ai = max(
+            cands,
+            key=lambda ai: act_segs[ai]["energy"] + 0.5 * act_segs[ai]["z_mix"] + 0.3 * act_segs[ai]["cym_drive"],
+        )
+        chorus_cid = act_segs[best_ai]["cid"]
+
+    chorus_ais = sorted(by_cid[chorus_cid])
+    first_ch = chorus_ais[0]
+    last_ch = chorus_ais[-1]
+
+    other_cids = [cid for cid in by_cid if cid != chorus_cid and not _is_bookend_only(cid)]
+    verse_cid: Optional[int] = None
+    if other_cids:
+        def _v_score(cid: int) -> float:
+            idxs = [k for k in by_cid[cid] if k < last_ch]
+            if not idxs:
+                return -9.0
+            cnt = len(idxs)
+            e_mix = float(np.mean([act_segs[k]["z_mix"] for k in idxs]))
+            e_comb = float(np.mean([act_segs[k]["energy"] for k in idxs]))
+            mean_len = float(np.mean([act_segs[k]["len"] for k in idxs]))
+            before_first_ch = 1.0 if any(k < first_ch for k in idxs) else 0.0
+            precedes_ch = sum(1 for k in idxs if (k + 1 in chorus_ais) or (k + 2 in chorus_ais))
+            starts_bar0_pen = -0.60 if (0 in idxs and act_segs[0]["pos_mid"] < 0.10 and first_ch >= 2) else 0.0
+            return (
+                0.80 * min(cnt, 3)
+                + 0.75 * before_first_ch
+                + 0.45 * min(precedes_ch, 2)
+                - 0.65 * e_mix
+                - 0.25 * e_comb
+                + 0.25 * min(mean_len / 12.0, 1.2)
+                + starts_bar0_pen
+            )
+
+        best_v = max(other_cids, key=_v_score)
+        if _v_score(best_v) > -5.0:
+            verse_cid = best_v
+
+    for ai, s in enumerate(act_segs):
+        if s["cid"] == chorus_cid:
+            s["role"] = "Chorus"
+        elif ai > last_ch:
+            s["role"] = "Outro"
+        elif verse_cid is not None and s["cid"] == verse_cid:
+            s["role"] = "Verse"
+
+    for ai in range(first_ch):
+        if act_segs[ai]["role"] != "":
+            break
+        if ai == 0 or act_segs[ai]["pos_mid"] < 0.18:
+            act_segs[ai]["role"] = "Intro"
+
+    has_verse_before_ch1 = any(act_segs[k]["role"] == "Verse" for k in range(first_ch))
+    pre_cids: set[int] = set()
+    for ai, s in enumerate(act_segs):
+        if (
+            s["role"] == ""
+            and ai + 1 < len(act_segs)
+            and act_segs[ai + 1]["role"] == "Chorus"
+            and ai > 0
+            and (ai > first_ch or has_verse_before_ch1)
+        ):
+            if act_segs[ai - 1]["role"] in ("Verse", "Intro") or s["cid"] in pre_cids or s["pos_mid"] < 0.65:
+                s["role"] = "Pre-Chorus"
+                pre_cids.add(s["cid"])
+    for ai, s in enumerate(act_segs):
+        if s["role"] == "" and s["cid"] in pre_cids and ai + 1 < len(act_segs) and act_segs[ai + 1]["role"] == "Chorus":
+            s["role"] = "Pre-Chorus"
+
+    intro_cids = {x["cid"] for x in act_segs if x["role"] == "Intro"}
+    for ai, s in enumerate(act_segs):
+        if s["role"] != "":
+            continue
+        if ai < first_ch:
+            s["role"] = "Verse" if not any(act_segs[k]["role"] == "Verse" for k in range(first_ch)) else "Interlude"
+        else:
+            if s["cid"] in intro_cids:
+                s["role"] = "Interlude"
+            elif s["pos_mid"] >= 0.45 and not any(x["role"] == "Bridge" for x in act_segs[:ai]):
+                s["role"] = "Bridge"
+            elif s["pos_mid"] >= 0.45 and s["feel"] == "half_time":
+                s["role"] = "Bridge"
+            else:
+                s["role"] = "Interlude"
+
+    for idx, s in enumerate(segs):
+        if s["is_tacet"]:
+            s["role"] = "Intro" if idx == 0 else ("Outro" if idx == len(segs) - 1 else "Break")
+
+    # Merge consecutive active segments sharing the same musical role and feel
+    final_segs: list[dict] = []
+    for s in segs:
+        if (
+            final_segs
+            and not s["is_tacet"]
+            and not final_segs[-1]["is_tacet"]
+            and s["role"] == final_segs[-1]["role"]
+            and s["feel"] == final_segs[-1]["feel"]
+        ):
+            prev = final_segs[-1]
+            i0, i1 = prev["i0"], s["i1"]
+            prev["i1"] = i1
+            prev["len"] = i1 - i0 + 1
+            prev["z_mix"] = float(np.mean(mix_z[i0 : i1 + 1]))
+            prev["z_drum"] = float(np.mean(drum_z[i0 : i1 + 1]))
+            prev["energy"] = 0.55 * prev["z_mix"] + 0.45 * prev["z_drum"]
+            prev["cym_drive"] = float(
+                np.mean(
+                    [
+                        1.0 if (cymbal_modes[k] == "crash" or bar_frames[k]["crash_rms"] > 0.025) else 0.0
+                        for k in range(i0, i1 + 1)
+                    ]
+                )
+            )
+        else:
+            final_segs.append(s)
+
+    return final_segs
 
 
 def _segment_song_structure(
     audio_path: Path,
     bar_frames: list[dict],
+    stems: Optional[dict[str, Path]] = None,
 ) -> list[SectionInfo]:
-    """Detect downbeat-aligned structural boundaries using mix features + drum regimes."""
+    """Detect downbeat-aligned structural boundaries and cluster sections into song-form roles."""
     y_mix, sr = _load_mono_22k(audio_path)
     n_bars = len(bar_frames)
     if n_bars == 0:
         return []
 
+    # Use no_drums stem for harmonic/melodic features unless nearly silent (e.g. drums-only track)
+    y_harm = y_mix
+    if stems and stems.get("no_drums") and Path(stems["no_drums"]).exists():
+        y_nd, _ = _load_mono_22k(Path(stems["no_drums"]))
+        mix_rms = float(np.sqrt(np.mean(y_mix ** 2) + 1e-12))
+        nd_rms = float(np.sqrt(np.mean(y_nd ** 2) + 1e-12))
+        if nd_rms > 1e-3 and nd_rms >= 0.15 * mix_rms:
+            y_harm = y_nd
+
     med_bar_dur = float(np.median([max(0.2, b["end_sec"] - b["start_sec"]) for b in bar_frames]))
-    L = min(max(3, min(8, int(round(8.5 / max(med_bar_dur, 0.5))))), max(1, n_bars // 4))
-    min_sec_bars = max(3, int(round(9.5 / max(med_bar_dur, 0.5))))
-    persist_bars = max(2, min_sec_bars // 2)
+    l_short = min(max(2, min(4, int(round(5.5 / max(med_bar_dur, 0.5))))), max(1, n_bars // 6))
+    l_long = min(max(4, min(8, int(round(10.0 / max(med_bar_dur, 0.5))))), max(1, n_bars // 4))
+    min_sec_bars = max(4, min(7, int(round(9.0 / max(med_bar_dur, 0.5)))))
+    if n_bars < 40:
+        min_sec_bars = max(3, min(min_sec_bars, n_bars // 6))
+    persist_bars = max(2, min(4, min_sec_bars // 2))
+    cym_persist_bars = max(3, min_sec_bars - 1)
+
+    active_idx = [i for i, b in enumerate(bar_frames) if not b["is_tacet"]] or list(range(n_bars))
 
     active_cym_dbs = [
-        float(20.0 * np.log10(max(b["hh_rms"], b["ride_rms"], b["crash_rms"]) + 1e-9))
-        for b in bar_frames
-        if not b["is_tacet"]
+        float(20.0 * np.log10(max(bar_frames[i]["hh_rms"], bar_frames[i]["ride_rms"], bar_frames[i]["crash_rms"]) + 1e-9))
+        for i in active_idx
     ]
     cym_p85_db = float(np.percentile(active_cym_dbs, 85)) if active_cym_dbs else -40.0
 
-    # Compute bar-synchronized harmonic & timbral features
-    chroma = librosa.feature.chroma_cens(y=y_mix, sr=sr, hop_length=512)
-    mfcc = librosa.feature.mfcc(y=y_mix, sr=sr, n_mfcc=12, hop_length=512)
-    contrast = librosa.feature.spectral_contrast(y=y_mix, sr=sr, hop_length=512)
+    # Bar-synchronized harmonic, timbral, dynamics & drum regime features
+    hop = 512
+    chroma = librosa.feature.chroma_cens(y=y_harm, sr=sr, hop_length=hop)
+    mfcc = librosa.feature.mfcc(y=y_harm, sr=sr, n_mfcc=13, hop_length=hop)[1:]
+    contrast = librosa.feature.spectral_contrast(y=y_harm, sr=sr, hop_length=hop)
+    s_mag = np.abs(librosa.stft(y_harm, n_fft=2048, hop_length=hop))
+    freqs = librosa.fft_frequencies(sr=sr, n_fft=2048)
+    mid_mask = (freqs >= 300.0) & (freqs <= 3400.0)
+    mid_ratio_frames = np.sum(s_mag[mid_mask] ** 2, axis=0) / (np.sum(s_mag ** 2, axis=0) + 1e-12)
 
-    bar_vecs: list[np.ndarray] = []
+    n_frames = min(chroma.shape[1], mfcc.shape[1], contrast.shape[1], mid_ratio_frames.shape[0])
+    C_bar = np.zeros((n_bars, 12), dtype=np.float64)
+    M_bar = np.zeros((n_bars, 12), dtype=np.float64)
+    K_bar = np.zeros((n_bars, contrast.shape[0]), dtype=np.float64)
+    mid_bar = np.zeros(n_bars, dtype=np.float64)
+    mix_db = np.zeros(n_bars, dtype=np.float64)
+    harm_db = np.zeros(n_bars, dtype=np.float64)
+    drum_feats = np.zeros((n_bars, 4), dtype=np.float64)
     cymbal_modes: list[str] = []
-    for b in bar_frames:
-        f0 = max(0, librosa.time_to_frames(b["start_sec"], sr=sr, hop_length=512))
-        f1 = max(f0 + 1, librosa.time_to_frames(b["end_sec"], sr=sr, hop_length=512))
-        c_vec = np.mean(chroma[:, f0:f1], axis=1)
-        m_vec = np.mean(mfcc[:, f0:f1], axis=1)
-        s_vec = np.mean(contrast[:, f0:f1], axis=1)
-        d_vec = np.array(
-            [
-                b["drums_rms_db"] / 20.0,
-                1.0 if b["feel"] == "half_time" else 0.0,
-                b["ride_rms"] / (b["hh_rms"] + b["ride_rms"] + 1e-6),
-                b["crash_rms"] / (b["hh_rms"] + b["ride_rms"] + b["crash_rms"] + 1e-6),
-            ],
-            dtype=np.float64,
-        )
-        bar_vecs.append(np.concatenate([c_vec, m_vec, s_vec, d_vec]))
+
+    for i, b in enumerate(bar_frames):
+        f0 = min(max(0, n_frames - 1), max(0, int(librosa.time_to_frames(b["start_sec"], sr=sr, hop_length=hop))))
+        f1 = min(n_frames, max(f0 + 1, int(librosa.time_to_frames(b["end_sec"], sr=sr, hop_length=hop))))
+        C_bar[i] = np.mean(chroma[:, f0:f1], axis=1)
+        M_bar[i] = np.mean(mfcc[:, f0:f1], axis=1)
+        K_bar[i] = np.mean(contrast[:, f0:f1], axis=1)
+        mid_bar[i] = float(np.mean(mid_ratio_frames[f0:f1]))
+
+        s0 = max(0, int(round(b["start_sec"] * sr)))
+        s1 = min(len(y_mix), max(s0 + 1, int(round(b["end_sec"] * sr))))
+        mix_db[i] = float(20.0 * np.log10(np.sqrt(np.mean(y_mix[s0:s1] ** 2) + 1e-12)))
+        s1h = min(len(y_harm), max(s0 + 1, int(round(b["end_sec"] * sr))))
+        harm_db[i] = float(20.0 * np.log10(np.sqrt(np.mean(y_harm[s0:s1h] ** 2) + 1e-12)))
+
+        drum_feats[i] = [
+            b["drums_rms_db"] / 20.0,
+            1.0 if b["feel"] == "half_time" else 0.0,
+            b["ride_rms"] / (b["hh_rms"] + b["ride_rms"] + 1e-6),
+            b["crash_rms"] / (b["hh_rms"] + b["ride_rms"] + b["crash_rms"] + 1e-6),
+        ]
 
         ride_db = float(20.0 * np.log10(b["ride_rms"] + 1e-9))
         if b["is_tacet"]:
@@ -716,28 +1035,64 @@ def _segment_song_structure(
         else:
             cymbal_modes.append("hh")
 
-    X = np.vstack(bar_vecs)
-    X = (X - np.mean(X, axis=0, keepdims=True)) / (np.std(X, axis=0, keepdims=True) + 1e-6)
-    norms = np.linalg.norm(X, axis=1, keepdims=True) + 1e-8
-    Xn = X / norms
+    # Center chroma across active bars so song-key DC floor does not inflate unrelated similarities
+    C_cent = _zscore_active(C_bar, active_idx)
+    C_norm = C_cent / (np.linalg.norm(C_cent, axis=1, keepdims=True) + 1e-8)
+
+    T_raw = np.hstack(
+        [
+            _zscore_active(M_bar, active_idx),
+            0.8 * _zscore_active(K_bar, active_idx),
+            0.7 * _zscore_active(mid_bar[:, None], active_idx),
+        ]
+    )
+    T_norm = T_raw / (np.linalg.norm(T_raw, axis=1, keepdims=True) + 1e-8)
+
+    mix_z = _zscore_active(mix_db[:, None], active_idx)[:, 0]
+    harm_z = _zscore_active(harm_db[:, None], active_idx)[:, 0]
+    drum_z = _zscore_active(np.array([b["drums_rms_db"] for b in bar_frames], dtype=np.float64)[:, None], active_idx)[:, 0]
+    D_z = _zscore_active(drum_feats, active_idx)
+
+    X = np.hstack(
+        [
+            1.25 * C_cent / np.sqrt(12.0),
+            0.95 * _zscore_active(M_bar, active_idx) / np.sqrt(12.0),
+            0.80 * _zscore_active(K_bar, active_idx) / np.sqrt(max(1, contrast.shape[0])),
+            0.75 * mix_z[:, None],
+            0.55 * harm_z[:, None],
+            0.65 * D_z / 2.0,
+        ]
+    )
+    Xn = X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-8)
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         ssm = Xn @ Xn.T
+        ssm_harm = 0.65 * (C_norm @ C_norm.T) + 0.35 * (T_norm @ T_norm.T)
 
-    # Time-scaled checkerboard novelty (~8.5s half-width)
-    novelty = np.zeros(n_bars, dtype=np.float64)
-    if L >= 1 and n_bars >= 2 * L + 1:
-        kern = np.ones((2 * L, 2 * L), dtype=np.float64)
-        kern[:L, L:] = -1.0
-        kern[L:, :L] = -1.0
-        # Gaussian taper
-        idx_k = np.arange(2 * L) - (L - 0.5)
-        gx, gy = np.meshgrid(idx_k, idx_k)
-        gauss = np.exp(-(gx ** 2 + gy ** 2) / (2.0 * (L * 0.75) ** 2))
-        kern *= gauss
-        for i in range(L, n_bars - L):
-            patch = ssm[i - L : i + L, i - L : i + L]
-            novelty[i] = float(np.sum(patch * kern))
-        novelty = np.maximum(0.0, novelty)
+    nov_s = _checkerboard_novelty(ssm, l_short)
+    nov_l = _checkerboard_novelty(ssm, l_long)
+    if np.max(nov_s) > 0:
+        nov_s = nov_s / (float(np.std(nov_s[active_idx])) + 1e-6)
+    if np.max(nov_l) > 0:
+        nov_l = nov_l / (float(np.std(nov_l[active_idx])) + 1e-6)
+
+    R_lag = np.zeros((n_bars, n_bars), dtype=np.float64)
+    for lag in range(1, n_bars):
+        R_lag[lag, lag:] = ssm_harm[np.arange(lag, n_bars), np.arange(0, n_bars - lag)]
+        R_lag[lag, :lag] = ssm_harm[np.arange(0, lag), np.arange(n_bars - lag, n_bars)]
+    R_smooth = scipy.ndimage.median_filter(R_lag, size=(1, 3))
+    nov_sf = np.zeros(n_bars, dtype=np.float64)
+    w_sf = max(2, l_short)
+    for i in range(w_sf, n_bars - w_sf):
+        v_pre = np.mean(R_smooth[:, i - w_sf : i], axis=1)
+        v_post = np.mean(R_smooth[:, i : i + w_sf], axis=1)
+        nov_sf[i] = float(np.linalg.norm(v_post - v_pre))
+    if np.max(nov_sf) > 0:
+        nov_sf = nov_sf / (float(np.std(nov_sf[active_idx])) + 1e-6)
+
+    novelty = 0.35 * nov_l + 0.30 * nov_s + 0.35 * nov_sf
+    act_nov = novelty[active_idx]
+    nov_med = float(np.median(act_nov)) if len(act_nov) else 0.0
+    nov_thresh = float(np.mean(act_nov) + 0.65 * np.std(act_nov)) if len(act_nov) else 0.0
 
     boundaries: set[int] = {0}
 
@@ -756,32 +1111,19 @@ def _segment_song_structure(
                 if all(abs(i - b) >= min_sec_bars for b in boundaries):
                     boundaries.add(i)
 
-    # 3. Cymbal regime shifts (hh <-> ride <-> crash wash) that persist across musical phrases
-    for i in range(1, n_bars):
-        if (
-            cymbal_modes[i] != "tacet"
-            and cymbal_modes[i - 1] != "tacet"
-            and cymbal_modes[i] != cymbal_modes[i - 1]
-            and i + persist_bars <= n_bars
-            and all(cymbal_modes[i + k] == cymbal_modes[i] for k in range(persist_bars))
-        ):
-            if all(abs(i - b) >= min_sec_bars for b in boundaries):
-                boundaries.add(i)
-
-    # 4. Acoustic novelty peaks ranked by prominence respecting minimum section duration
+    # 3. Acoustic + lag novelty peaks ranked by prominence
     if np.max(novelty) > 0:
-        thresh = float(np.mean(novelty) + 0.65 * np.std(novelty))
         peaks = librosa.util.peak_pick(
             novelty,
-            pre_max=max(2, L // 2),
-            post_max=max(2, L // 2),
-            pre_avg=max(3, L),
-            post_avg=max(3, L),
-            delta=thresh * 0.35,
+            pre_max=max(2, l_short // 2),
+            post_max=max(2, l_short // 2),
+            pre_avg=max(3, l_short),
+            post_avg=max(3, l_short),
+            delta=max(0.15, 0.25 * float(np.std(act_nov))),
             wait=min_sec_bars,
         )
         ranked_peaks = sorted(
-            (int(p) for p in peaks if novelty[int(p)] >= thresh),
+            (int(p) for p in peaks if novelty[int(p)] >= nov_thresh and not bar_frames[int(p)]["is_tacet"]),
             key=lambda p: float(novelty[p]),
             reverse=True,
         )
@@ -789,49 +1131,126 @@ def _segment_song_structure(
             if all(abs(p - b) >= min_sec_bars for b in boundaries):
                 boundaries.add(p)
 
+    # 4. Sustained cymbal regime shifts supported by >= median structural novelty
+    for i in range(1, n_bars):
+        if (
+            cymbal_modes[i] != "tacet"
+            and cymbal_modes[i - 1] != "tacet"
+            and cymbal_modes[i] != cymbal_modes[i - 1]
+            and i + cym_persist_bars <= n_bars
+            and all(cymbal_modes[i + k] == cymbal_modes[i] for k in range(cym_persist_bars))
+            and float(np.max(novelty[max(0, i - 1) : min(n_bars, i + 2)])) >= nov_med
+        ):
+            if all(abs(i - b) >= min_sec_bars for b in boundaries):
+                boundaries.add(i)
+
+    # 5. Split overlong active spans (> ~28s) at strongest internal novelty peak
+    max_span_bars = max(16, int(round(28.0 / max(med_bar_dur, 0.5))))
+    changed = True
+    while changed:
+        changed = False
+        sb = sorted(boundaries)
+        for idx_s, i0 in enumerate(sb):
+            i1 = (sb[idx_s + 1] - 1) if idx_s + 1 < len(sb) else (n_bars - 1)
+            if (i1 - i0 + 1) > max_span_bars and not all(bar_frames[k]["is_tacet"] for k in range(i0, i1 + 1)):
+                lo = i0 + min_sec_bars
+                hi = i1 - min_sec_bars + 1
+                if hi > lo:
+                    best_p = lo + int(np.argmax(novelty[lo:hi]))
+                    if novelty[best_p] >= 0.25 * nov_thresh:
+                        boundaries.add(best_p)
+                        changed = True
+                        break
+
     sorted_b = sorted(boundaries)
-    # Build raw section spans
-    spans: list[tuple[int, int]] = []
-    for idx, start_idx in enumerate(sorted_b):
-        end_idx = (sorted_b[idx + 1] - 1) if (idx + 1 < len(sorted_b)) else (n_bars - 1)
-        if end_idx >= start_idx:
-            spans.append((start_idx, end_idx))
+    spans = [
+        (sorted_b[idx], (sorted_b[idx + 1] - 1) if idx + 1 < len(sorted_b) else (n_bars - 1))
+        for idx in range(len(sorted_b))
+    ]
+    spans = [(i0, i1) for i0, i1 in spans if i1 >= i0]
 
-    # Label sections cleanly
-    letter_idx = 0
-    sections: list[SectionInfo] = []
-
-    for s_idx, (i0, i1) in enumerate(spans):
+    segs: list[dict] = []
+    for i0, i1 in spans:
         sub_bars = bar_frames[i0 : i1 + 1]
         is_all_tacet = all(b["is_tacet"] for b in sub_bars)
-        is_first = s_idx == 0
-        is_last = s_idx == len(spans) - 1
-
-        if is_first and is_all_tacet:
-            code = "Intro"
-            name = "前奏 (無鼓)"
-        elif is_last and is_all_tacet:
-            code = "Outro"
-            name = "尾奏淡出 (無鼓)"
-        elif is_all_tacet:
-            code = "Break"
-            name = "休止過渡段 (無鼓)"
-        else:
-            code = _section_letter(letter_idx)
-            letter_idx += 1
-            feels = [b["feel"] for b in sub_bars if not b["is_tacet"]]
-            dom_feel = max(set(feels), key=feels.count) if feels else "standard"
-            avg_rms_db = float(np.mean([b["drums_rms_db"] for b in sub_bars]))
-            if dom_feel == "half_time":
-                name = "半拍空間感段落 (Half-Time)"
-            elif avg_rms_db >= np.percentile([b["drums_rms_db"] for b in bar_frames if not b["is_tacet"]], 75):
-                name = "高能量強奏段"
-            else:
-                name = "主律動搖滾段"
-
-        # If trailing Outro is only tacet, check if immediately preceding 1-bar section is final crash hit
+        e_mix = float(np.mean(mix_z[i0 : i1 + 1]))
+        e_drum = float(np.mean(drum_z[i0 : i1 + 1]))
         feels_all = [b["feel"] for b in sub_bars if not b["is_tacet"]]
         dom_feel = "tacet" if is_all_tacet else (max(set(feels_all), key=feels_all.count) if feels_all else "standard")
+        cym_drive = float(
+            np.mean(
+                [
+                    1.0 if (cymbal_modes[k] == "crash" or bar_frames[k]["crash_rms"] > 0.025) else 0.0
+                    for k in range(i0, i1 + 1)
+                ]
+            )
+        )
+        segs.append(
+            {
+                "i0": i0,
+                "i1": i1,
+                "len": i1 - i0 + 1,
+                "is_tacet": is_all_tacet,
+                "z_mix": e_mix,
+                "z_drum": e_drum,
+                "energy": 0.55 * e_mix + 0.45 * e_drum,
+                "cym_drive": cym_drive,
+                "pos_mid": 0.5 * (i0 + i1) / max(1, n_bars - 1),
+                "feel": dom_feel,
+                "cid": -1,
+                "role": "",
+            }
+        )
+
+    final_segs = _assign_song_form_roles(
+        segs=segs,
+        bar_frames=bar_frames,
+        active_count=len(active_idx),
+        mix_z=mix_z,
+        drum_z=drum_z,
+        cymbal_modes=cymbal_modes,
+        C_norm=C_norm,
+        T_norm=T_norm,
+    )
+
+    role_totals: dict[str, int] = {}
+    for s in final_segs:
+        if s["role"] not in _FIXED_SECTION_ROLES:
+            role_totals[s["role"]] = role_totals.get(s["role"], 0) + 1
+
+    role_seen: dict[str, int] = {}
+    sections: list[SectionInfo] = []
+
+    for s_idx, s in enumerate(final_segs):
+        i0, i1 = s["i0"], s["i1"]
+        sub_bars = bar_frames[i0 : i1 + 1]
+        is_all_tacet = s["is_tacet"]
+        role = s["role"]
+        dom_feel = s["feel"]
+
+        if role in _FIXED_SECTION_ROLES:
+            code = role
+            if is_all_tacet:
+                tacet_names = {
+                    "Intro": "前奏 (無鼓)",
+                    "Break": "過門休止 (無鼓)",
+                    "Outro": "尾奏淡出 (無鼓)",
+                }
+                name = tacet_names[role]
+            else:
+                name = _ROLE_ZH[role]
+        elif role_totals.get(role, 0) > 1:
+            role_seen[role] = role_seen.get(role, 0) + 1
+            n_role = role_seen[role]
+            code = f"{role} {n_role}"
+            name = f"{_ROLE_ZH[role]} {n_role}"
+        else:
+            code = role
+            name = _ROLE_ZH[role]
+
+        if not is_all_tacet and dom_feel == "half_time":
+            name = f"{name} · Half-Time"
+
         avg_bpm = round(float(np.mean([b["local_bpm"] for b in sub_bars])), 1)
         dyn_list = [b["dynamics"] for b in sub_bars]
         dyn_str = dyn_list[0] if dyn_list[0] == dyn_list[-1] else f"{dyn_list[0]} → {dyn_list[-1]}"
@@ -963,7 +1382,7 @@ def analyze_structure(
         progress_cb("Stage 2: 正在分析有鼓段落、Half-Time 半拍感與曲式結構...", 0.75)
 
     _compute_bar_activity_and_feel(bar_frames, stems, beats_per_bar)
-    sections = _segment_song_structure(audio_path, bar_frames)
+    sections = _segment_song_structure(audio_path, bar_frames, stems=stems)
     _smooth_bar_dynamics(bar_frames, sections)
 
     beat_points = build_beat_points(bar_frames)

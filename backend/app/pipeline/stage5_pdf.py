@@ -37,6 +37,19 @@ def _fmt_time(sec: float) -> str:
     return f"{m}:{s:04.1f}"
 
 
+def _section_pill_color(code: str) -> str:
+    """Semantic badge color for musical song-form roles."""
+    if code.startswith("Chorus"):
+        return "#b45309"
+    if code.startswith("Pre-Chorus"):
+        return "#047857"
+    if code.startswith("Verse"):
+        return "#0369a1"
+    if code.startswith("Bridge") or code.startswith("Interlude"):
+        return "#6d28d9"
+    return "#1e293b"
+
+
 def draw_notehead(x: float, y: float, code: str) -> str:
     els: list[str] = []
     if code in ("CR", "CR2"):
@@ -408,9 +421,11 @@ def render_system(
             sec = b["sec"]
             sec_code = html.escape(sec["code"])
             sec_label = html.escape(f"{sec['name']}  ({sec['time']})")
-            parts.append(f'<rect x="{bx+28:.1f}" y="4" width="44" height="17" rx="3" fill="#1e293b"/>')
-            parts.append(f'<text x="{bx+50:.1f}" y="16" text-anchor="middle" font-size="10" font-weight="700" fill="#fff" font-family="sans-serif">{sec_code}</text>')
-            parts.append(f'<text x="{bx+78:.1f}" y="16" font-size="10.2" font-weight="700" fill="#0f172a" font-family="PingFang TC, sans-serif">{sec_label}</text>')
+            pill_w = max(44.0, len(sec["code"]) * 6.4 + 14.0)
+            pill_bg = _section_pill_color(sec["code"])
+            parts.append(f'<rect x="{bx+28:.1f}" y="4" width="{pill_w:.1f}" height="17" rx="3" fill="{pill_bg}"/>')
+            parts.append(f'<text x="{bx+28+pill_w/2:.1f}" y="16" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff" font-family="sans-serif">{sec_code}</text>')
+            parts.append(f'<text x="{bx+28+pill_w+6:.1f}" y="16" font-size="10.2" font-weight="700" fill="#0f172a" font-family="PingFang TC, sans-serif">{sec_label}</text>')
 
         if b.get("dyn"):
             parts.append(f'<text x="{bx+8:.1f}" y="{Y0+65:.1f}" font-size="12" font-style="italic" font-weight="800" fill="#1e3a8a" font-family="Georgia, serif">{html.escape(b["dyn"])}</text>')
@@ -698,17 +713,23 @@ def render_score_systems_payload(score: ScoreDocument, layout: str = "bars") -> 
     }
 
 
+def _section_note_cell(s) -> str:
+    if s.note and s.name and s.name not in s.note:
+        return f"{s.name} · {s.note}"
+    return s.note or s.name
+
+
 def _render_section_rows_html(sections: list) -> str:
     return "\n".join(
         f"<tr>"
-        f"<td><span class='sec-pill'>{html.escape(s.code)}</span></td>"
+        f"<td><span class='sec-pill' style='background:{_section_pill_color(s.code)}'>{html.escape(s.code)}</span></td>"
         f"<td class='mono'>{_fmt_time(s.start_sec)} – {_fmt_time(s.end_sec)}</td>"
         f"<td class='mono'>{s.start_bar} – {s.end_bar}</td>"
         f"<td class='center bold'>{s.end_bar - s.start_bar + 1}</td>"
         f"<td class='mono center'>{s.avg_bpm:.1f}</td>"
         f"<td class='center italic'>{html.escape(s.dynamics)}</td>"
         f"<td>{html.escape(s.primary_cymbal)}</td>"
-        f"<td>{html.escape(s.note or s.name)}</td>"
+        f"<td>{html.escape(_section_note_cell(s))}</td>"
         f"</tr>"
         for s in sections
     )
@@ -720,14 +741,14 @@ def _render_section_table_html(sections: list) -> str:
   <table class="sec-table">
     <thead>
       <tr>
-        <th style="width:7%">段落</th>
-        <th style="width:15%">時間區間</th>
+        <th style="width:12%">段落</th>
+        <th style="width:13%">時間區間</th>
         <th style="width:11%">小節編號</th>
         <th style="width:6%" class="center">小節數</th>
         <th style="width:6%" class="center">BPM</th>
         <th style="width:8%" class="center">力度</th>
         <th style="width:16%">主要鈸面 / 節奏</th>
-        <th style="width:31%">編曲特色與關鍵鼓點</th>
+        <th style="width:28%">編曲特色與關鍵鼓點</th>
       </tr>
     </thead>
     <tbody>
@@ -975,6 +996,7 @@ def render_score_html(score: ScoreDocument) -> str:
   .sec-pill {{
     display: inline-block; background: #0f172a; color: #fff; font-weight: 700;
     font-size: 8.5px; padding: 1.5px 6px; border-radius: 4px; min-width: 34px; text-align: center;
+    white-space: nowrap;
   }}
   .mono {{ font-family: "SF Mono", Menlo, monospace; font-size: 8.5px; }}
   .center {{ text-align: center; }}
