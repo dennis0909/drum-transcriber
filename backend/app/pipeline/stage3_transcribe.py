@@ -76,6 +76,13 @@ CLEAN_CRASH_RESTRIKE_MIN_CY = 0.44
 # A crash where ADTOF clearly hears a hi-hat while the crash stem stays far below this song's ADTOF-confirmed crashes
 # is a hi-hat promoted by its sustain (open hats on 2 and 4). Masked mixes with too few confirmed crashes for a
 # baseline keep their crashes: there ADTOF hears real crashes as hi-hats too.
+# On 128k AAC, DrumSep moves open hi-hats into the ride stem (zai-chu-fa: 29 reference HO written as RD, mp3 had 3).
+# Stem ADTOF HH cannot veto alone: Songsterr-confirmed Slash Ride (B162-172) also scores HH 0.59-0.87. What separates
+# them is the ride stem's spectral centroid relative to the song's hi-hats as they appear in the ride stem: false RD
+# 0.85-1.07x (mp3 and AAC), Slash Ride 1.12-1.65x. Results are flat for ratios 1.05-1.15.
+RIDE_VETO_MIN_HH = 0.5
+RIDE_VETO_CENTROID_RATIO = 1.10
+RIDE_VETO_MIN_REF_HATS = 16
 HAT_LIKE_CRASH_MIN_HH = 0.5
 HAT_LIKE_CRASH_MAX_CY = 0.2
 CRASH_BASELINE_MIN_COUNT = 8
@@ -783,6 +790,17 @@ def _classify_hihat(
     return "HH"
 
 
+def _spectral_centroid(y: np.ndarray, sr: int, t: float, a_ms: float = 5.0, b_ms: float = 60.0) -> float:
+    seg = y[max(0, int((t + a_ms / 1000.0) * sr)) : max(0, int((t + b_ms / 1000.0) * sr))]
+    if len(seg) < 512:
+        return 0.0
+    spec = np.abs(np.fft.rfft(seg * np.hanning(len(seg)), n=4096)) ** 2
+    freqs = np.fft.rfftfreq(4096, d=1.0 / sr)
+    band = (freqs >= 1000.0) & (freqs <= 16000.0)
+    tot = float(np.sum(spec[band]))
+    return float(np.sum(freqs[band] * spec[band]) / tot) if tot > 1e-20 else 0.0
+
+
 def _classify_ride(y_ride: np.ndarray, sr: int, t: float) -> VoiceCode:
     i0 = max(0, int((t + 0.003) * sr))
     i1 = min(len(y_ride), int((t + 0.065) * sr))
@@ -1199,6 +1217,8 @@ def _compute_cymbal_reference(
                 rms_dbs.append(float(20.0 * np.log10(rms)))
 
     cym_ref_db = float(np.percentile(rms_dbs, 85)) if rms_dbs else -42.0
+    # Codec-sensitive (zai-chu-fa 0.53 on mp3, 0.68 on AAC); its main consumer, the crash re-trigger filter,
+    # is exempted by stem ADTOF CY so the flip no longer drops real crashes.
     crash_is_clean = bool(crash_p95 >= 0.55 * max(hh_p95, 1e-6) and crash_p95 >= 0.03)
     ride_floor_db = max(-62.0, cym_ref_db - 19.0)
     return crash_is_clean, hh_p95, ride_p95, crash_p95, cym_ref_db, ride_floor_db
@@ -1738,6 +1758,16 @@ def _fuse_cymbal_hits(
         if _in_active_intervals(t, active_intervals) and not _in_rc_interval(t)
     ]
 
+    hat_cents = [c for c in (_spectral_centroid(audio["ride"], sr, t) for t, p in ad_hh_raw if p >= RIDE_VETO_MIN_HH) if c > 0.0]
+    hat_ride_centroid = float(np.median(hat_cents)) if len(hat_cents) >= RIDE_VETO_MIN_REF_HATS else 0.0
+
+    def _hat_in_ride_stem(ts: float) -> bool:
+        return (
+            hat_ride_centroid > 0.0
+            and ev.at(ts, "HH") >= RIDE_VETO_MIN_HH
+            and _spectral_centroid(audio["ride"], sr, ts) < RIDE_VETO_CENTROID_RATIO * hat_ride_centroid
+        )
+
     emitted_crash_times: list[float] = []
     emitted_ride_times: list[float] = []
     rerouted_hh_times: list[tuple[float, float]] = []
@@ -1816,7 +1846,13 @@ def _fuse_cymbal_hits(
     for t, pk_use, rw_use, bi, conf, is_finale_b1 in sorted(crash_cands, key=lambda c: c[0]):
         if emitted_crash_times and (t - emitted_crash_times[-1]) < 0.055:
             continue
-        if crash_is_clean and emitted_crash_times and (t - emitted_crash_times[-1]) < 1.40:
+        # 8th-note crash rows ring continuously; ADTOF CY (codec-stable: 0.74 mp3 / 0.76 AAC there) marks a new strike.
+        if (
+            crash_is_clean
+            and emitted_crash_times
+            and (t - emitted_crash_times[-1]) < CLEAN_CRASH_RING_SEC
+            and ev.at(t, "CY") < CLEAN_CRASH_RESTRIKE_MIN_CY
+        ):
             cr_pre_win = _window_rms(audio["crash"], sr, t - 0.015, 10.0, 10.0)
             cr_att_win = max(
                 _window_rms(audio["crash"], sr, t + 0.016, 16.0, 16.0),
@@ -1983,7 +2019,7 @@ def _fuse_cymbal_hits(
             and rd_rms >= ride_hit_ratio_thr * hh_rms
             and cr_rms < 1.35 * max(rd_rms, hh_rms)
         )
-        if is_rd_dominant or is_rd_bar_cand:
+        if (is_rd_dominant or is_rd_bar_cand) and not _hat_in_ride_stem(t):
             rd_pre = _window_rms(y_ride_f, sr, t - 0.022, 12.0, 12.0)
             rd_att = _window_rms(y_ride_f, sr, t + 0.015, 15.0, 18.0)
             if rd_att >= 1.45 * max(rd_pre, 1e-5):

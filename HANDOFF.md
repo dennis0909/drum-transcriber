@@ -109,7 +109,7 @@ drum-transcriber/
 - `split_drum_stems()`：Stage 1B（MDX23C 6 軌細分）獨立函式，原始鼓軌也走這裡。
 
 ### Stage 2 (`stage2_structure.py`)
-- **讀檔**：BeatThis 自帶的 `load_audio`（torchaudio / soundfile / madmom）在本環境讀不了 AAC（.m4a），曾讓 m4a 上傳在 Stage 1 跑完後才失敗；`_load_for_beat_this` 失敗時改用 librosa（audioread/ffmpeg），與 Stage 1 相同。AAC 本身仍會讓結果略差（再出發 mp3 0.905 vs AAC 0.866，主因是 `crash_is_clean` 開關在 0.55 附近翻轉；見 `experiments/codec_study`，未修）。
+- **讀檔**：BeatThis 自帶的 `load_audio`（torchaudio / soundfile / madmom）在本環境讀不了 AAC（.m4a），曾讓 m4a 上傳在 Stage 1 跑完後才失敗；`_load_for_beat_this` 失敗時改用 librosa（audioread/ffmpeg），與 Stage 1 相同。AAC 曾讓結果明顯變差（再出發 mp3 0.911 vs AAC 0.855，主因：`crash_is_clean` 開關在 0.55 附近翻轉、DrumSep 把開鈸分進 ride 軌）；2026-12-15 Stage 3 第 11、14 點修正後 AAC 0.898（見 `experiments/codec_study`、`experiments/codec_dev`）。全流程重跑本身的雜訊約 ±0.007 macro-F（Stage 1 分軌不固定；同一份分軌重跑 Stage 2–3 完全相同）。
 - `_track_beats()`：`beat_this` 的 `Audio2Frames` 取 50 fps beat/downbeat logits → `Postprocessor(minimal)` 取峰 → **`_refine_peak_times()` 拋物線次幀內插**（原本拍點被量化在 20ms 幀格上，相鄰拍長交替跳 20ms）；downbeat 吸附到最近的精修 beat。
 - **拍速倍率消歧 (`_disambiguate_tempo`)**：參考小鼓反拍週期與 `bpm_hint` (`auto` / `1x` / `2x`)，在 > 148 BPM 且反拍週期 > 0.95s 時自動折半。非 auto 的提示存在 `meta.models_used.bpm_hint`，之後不帶提示的重跑（掛/改回鼓軌、`regen_benchmarks`）會沿用（`orchestrator._stored_bpm_hint`），小節結構才不會變。
 - **Viterbi 相位鎖定與多速保護**：`_has_sustained_tempo_change()` 判斷持續變速曲（多速曲保留原始區域拍速）；單一主速曲進入 `_clean_beat_grid()` 與 `_align_downbeats_viterbi()`。
@@ -130,13 +130,13 @@ drum-transcriber/
   8. **大鼓去重窗維持 65ms**：《向陽 x 森》原始鼓軌上約 30 處大鼓是「裝飾音＋主擊」，兩下都有擊槌聲、相隔 45–50ms（86 BPM 下不到一個 32 分音符）。2026-12-11 曾縮到 35ms 並把兩下寫成 32 分音符，使用者覺得大鼓太多而撤回；現在 65ms 內只寫較強的主擊。真正的 32 分雙踏（相隔約 85ms，例：B33–34、B46–50 的「a＋32 分」）不受影響：第二下在擊槌頻帶有獨立起音（中位數 +40dB，一般單擊同延遲只有 +6dB），不是殘響。（更正：之前寫的「80% 大鼓有前置弱低頻層」來自時間換算錯誤的量測，加對照組後不成立。）
   9. **乾淨鼓軌模式 (`clean_drums`)**：orchestrator 偵測到 `drum_track.json`，或上傳的歌本身就是純鼓錄音（`drum_track.source_is_drums_only`：no_drums 比 drums 低 20dB 以上；一般混音是 +3～+7dB、純鼓錄音 −40dB，`meta.models_used.drum_audio` 會標示）時傳入；Crash 升格改用 CY ≥ 0.30、相對路徑 CY ≥ 0.40（乾淨鼓軌上開鈸的 CY 可達 0.15–0.22，混音門檻會誤升 Crash）。
   10. **鈸滾奏 (`_detect_cymbal_rolls` + Stage 2 前導判定)**：包絡先經 `swell_envelope_db()`（-100dB 地板 + 2 幀最大值保持，填平滾奏起伏但保留 Crash 的突然起音）；漸強在下一個有鼓小節的正拍截止；落在無鼓小節且下一小節有鼓時，該小節改為有鼓並記 RC（原始鼓軌前面是數位靜音時 Stage 2 會漏判）。
-  11. **Crash 延音中的再敲擊（乾淨鼓軌，`_demote_ringing_crashes`）**：原始鼓軌上 Crash 會響好幾秒，期間 ADTOF 的鈸類在每個大鼓/HH 底下被推到 0.3–0.44，過去被寫成一整排 Crash（例：開鈸 16 分音符全標成 Crash）。前一下 Crash 1.4 秒內、CY < 0.44 的 Crash 不算新敲擊：ADTOF HH ≥ 0.06 改成 HH/HO，否則視為延音刪除。原始鼓軌上確認過的 Crash 全部 ≥ 0.4455。
+  11. **Crash 延音中的再敲擊（乾淨鼓軌，`_demote_ringing_crashes`）**：原始鼓軌上 Crash 會響好幾秒，期間 ADTOF 的鈸類在每個大鼓/HH 底下被推到 0.3–0.44，過去被寫成一整排 Crash（例：開鈸 16 分音符全標成 Crash）。前一下 Crash 1.4 秒內、CY < 0.44 的 Crash 不算新敲擊：ADTOF HH ≥ 0.06 改成 HH/HO，否則視為延音刪除。原始鼓軌上確認過的 Crash 全部 ≥ 0.4455。混音版 crash 軌乾淨時（`crash_is_clean`）也有同類過濾：前一下 1.4 秒內 crash 軌沒有新起音的 Crash 會被丟掉；現在 stem ADTOF CY ≥ 0.44（同一常數）的不套用。起因：`crash_is_clean`（crash/hh 軌 p95 比 ≥ 0.55）會被音檔格式翻轉（再出發 mp3 0.53、AAC 0.68），翻成乾淨後八分音符整排 Crash 被這道過濾刪掉（CR 102→66），而 ADTOF CY 在兩種格式都約 0.75。修正後把這個開關強制翻轉對再出發只差 0.010–0.011（原本 0.030–0.034）；開關本身仍在（Slash 0.86、hue 0.875、傷心的人 0.96–1.0，沒有可放死區的空間），其餘用途（ADTOF 鈸候選放寬收錄、HH→Crash 升格規則組）在乾淨歌上有用、在再出發上略差。
   12. **混音第二意見 (`run_adtof_on_mix` → `ev_mix`)**：非乾淨鼓軌時，ADTOF 也跑一次原始 `source.*`（CPU 約 3 秒，快取於專案目錄 `adtof_act_mix.npz`）。鼓 stem 上的 ADTOF 會被 Demucs/DrumSep 的分離錯誤帶偏，混音版不會。三條規則，門檻都以人工譜驗證：
      - kick 軌補回的大鼓（stem ADTOF 沒出峰）需混音 BD ≥ 0.15（`RESCUE_MIX_MIN_BD`）；被擋下的多是貝斯滲進 kick 軌。傷心的人別聽慢歌 大鼓 F 0.80→0.83。
      - HO → CR：混音 CY ≥ 0.5、HH < 0.1，且 crash 軌不低於 hh 軌 18dB（`_promote_mix_crashes`）。Slash 的 crash 被寫成 HO 的 131 顆中 125 顆答案是 crash；dB 條件擋掉《向陽 x 森》混音裡被混音 ADTOF 聽成鈸的開鈸（crash 軌低 34dB）。Slash 鈸 F 0.51→0.78。
      - tom → 小鼓：混音 SD ≥ 0.3 且 ≥ 2×TT（`_reroute_mix_snares`）；Slash 多出的 tom 有 83% 在答案的小鼓上。真的 SD+FT 齊奏混音 TT 也高，不受影響。Slash tom F 0.47→0.57、小鼓 0.85→0.90。
   13. **Floor tom 滲進 kick 軌的假大鼓（`KICK_TOM_BLEED_*`）**：以本曲 ADTOF 確定（BD ≥ 0.60、TT < 0.10）的大鼓算擊槌聲（kick 軌 1.5–8kHz）基準；候選大鼓若 ADTOF 偏向 tom（TT ≥ 0.35、BD < 0.70）、toms 軌能量 ≥ kick 軌 0.2 倍，且擊槌聲比基準低 10dB 以上就否決。基準需至少 10 顆確定大鼓。再出發 30 顆 floor tom 假大鼓全數擋下，hue 的 BD+Tom 齊奏 0/25 誤擋（調參與驗證用的是同兩首人工答案，尚無保留集）。
-  14. **Ride 滲漏門檻依本曲基準**：hh → ride 的小節比、單擊比、壓倒比門檻改為 `max(原門檻, k × 本曲小節 ride/hh 比中位數)`（中位數上限 0.35，真 Ride 歌不受影響），ride 軌救援另需 ADTOF 鈸證據。起因是 128k AAC 音訊讓開鈸大量翻成 RD（168 → 18）；音檔格式對結果的影響仍在研究中。
+  14. **Ride 滲漏門檻依本曲基準**：hh → ride 的小節比、單擊比、壓倒比門檻改為 `max(原門檻, k × 本曲小節 ride/hh 比中位數)`（中位數上限 0.35，真 Ride 歌不受影響），ride 軌救援另需 ADTOF 鈸證據。起因是 128k AAC 音訊讓開鈸大量翻成 RD（168 → 18）。另加 **hi-hat → Ride 否決**（`RIDE_VETO_*`）：stem ADTOF HH ≥ 0.5 且 ride 軌頻譜重心 < 1.10 × 本曲 ADTOF HH 峰（≥ 0.5）在 ride 軌的頻譜重心中位數 → 不改 RD，照 HH/HO 分類。只看 ADTOF HH 不行：Songsterr 確認的 Slash Ride（B162–172）stem HH 也有 0.59–0.87；區分兩者的是重心比（再出發 mp3/AAC 假 RD 0.85–1.07，Slash Ride 1.12–1.65；1.05–1.15 結果相同）。再出發 AAC RD 33→3、hat F 0.918→0.947；hue（Ride 的 HH 約 0.01）不受影響、Slash RD 35→34、ride F 0.571→0.579。只用兩首歌定門檻，尚無保留集。
 - 既有融合規則仍在：`_suppress_decay_echoes` 餘音回彈、kick/snare 低頻串音比、Floor Tom 共振誤觸防護、`KMeans(log2 F0)` 分 T1/T2/FT、`_detect_cymbal_rolls`（因果濾波 RC）、Ride 起音上升比、Crash Wash Bloom、`_smooth_cymbal_consistency`、`_quantize_bars`（16 分 / 3 / 6 / 32 分）與四肢 + 單鈸互斥。
 - **Cue**：「32分音符過門」只標含小鼓/桶鼓的 32 分音型（單純 32 分雙踏不標）。
 
@@ -213,7 +213,7 @@ drum-transcriber/
 8. **已知限制 / 後續方向**：
    - 混音中被遮蔽的 Crash：原曲 ADTOF CY 常只有 0.01–0.15，鼓軌確認的 30 顆 Crash 仍有約一半記成 HO。
    - 從 snare 軌改道的桶鼓，音高估在 snare 共振附近（約 156Hz），多被分到 T1，T1/T2 區分不可靠。
-   - 仍待人工聽辨：link-song B159–172 是 Ride 還是 HH（ride 軌有能量但 ADTOF 判 HH）、b6bbf3 B53–59 尚有約 30 顆高信心 CY 未入譜、xiangyang/link-song 的 HO 比例偏高（HH/HO 高頻衰減只差 4–8dB）。
+   - 仍待人工聽辨：link-song B159–172 是 Ride 還是 HH（ride 軌有能量但 ADTOF 判 HH；Songsterr 譜寫 Ride，與我們的 RD 吻合 22 顆，傾向 Ride）、b6bbf3 B53–59 尚有約 30 顆高信心 CY 未入譜、xiangyang/link-song 的 HO 比例偏高（HH/HO 高頻衰減只差 4–8dB）。
    - 三連音偵測只看上肢且需 3 個時點；shuffle/swing 未測試。
    - 預備拍在「同步混音」模式以 `setTimeout` 延後 `audio.play()`，iOS 若未先播放過可能被擋。
 
