@@ -148,6 +148,15 @@ def split_drum_stems(drums_path: Path, stems_dir: Path, model_cache_dir: Path) -
         shutil.rmtree(tmp_1b, ignore_errors=True)
 
 
+def _attach_optional_vocals(stems_dir: Path, paths: dict[str, Path]) -> dict[str, Path]:
+    """Attach optional cached vocals stem (from Stage 1A or Stage 1C) when present on disk."""
+    for cand in (stems_dir / "vocals.wav", stems_dir / "instruments" / "vocals.wav"):
+        if cand.exists() and cand.stat().st_size > 1024:
+            paths["vocals"] = cand
+            break
+    return paths
+
+
 def separate_audio(
     audio_path: Path,
     stems_dir: Path,
@@ -168,7 +177,7 @@ def separate_audio(
     if not force and all(p.exists() and p.stat().st_size > 1024 for p in canonical_paths.values()):
         if progress_cb:
             progress_cb("已命中分軌快取，跳過音源分離", 1.0)
-        return canonical_paths
+        return _attach_optional_vocals(stems_dir, canonical_paths)
 
     from audio_separator.separator import Separator
 
@@ -177,7 +186,7 @@ def separate_audio(
     tmp_1a.mkdir(parents=True, exist_ok=True)
 
     try:
-        # Stage 1A: Full mix -> Drums + No-Drums
+        # Stage 1A: Full mix -> Drums + No-Drums (plus preserved vocals stem)
         if progress_cb:
             progress_cb("Stage 1A: 正在使用 Demucs (htdemucs_ft) 分離純鼓軌...", 0.1)
 
@@ -193,6 +202,7 @@ def separate_audio(
         paths_1a = _resolve_output_paths(raw_1a, tmp_1a)
 
         drums_src: Optional[Path] = None
+        vocals_src: Optional[Path] = None
         non_drum_srcs: list[Path] = []
         for p in paths_1a:
             tag = _extract_stem_tag(p)
@@ -200,6 +210,8 @@ def separate_audio(
                 drums_src = p
             else:
                 non_drum_srcs.append(p)
+                if tag == "vocals" or "vocals" in tag:
+                    vocals_src = p
 
         if drums_src is None or not drums_src.exists():
             raise RuntimeError(f"Demucs did not produce a Drums stem: {paths_1a}")
@@ -210,6 +222,9 @@ def separate_audio(
         else:
             raise RuntimeError("Demucs did not produce non-drum stems for backing track.")
 
+        if vocals_src is not None and vocals_src.exists():
+            shutil.move(str(vocals_src), str(stems_dir / "vocals.wav"))
+
         _release_torch_memory(sep_1a)
 
         # Stage 1B: Drums -> 6 drum sub-stems
@@ -219,7 +234,7 @@ def separate_audio(
 
         if progress_cb:
             progress_cb("Stage 1 完成：已取得純鼓軌、無鼓伴奏及 6 軌獨立鼓組", 1.0)
-        return canonical_paths
+        return _attach_optional_vocals(stems_dir, canonical_paths)
     finally:
         shutil.rmtree(tmp_1a, ignore_errors=True)
 

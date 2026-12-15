@@ -30,7 +30,7 @@ const SECTION_COLORS = [
 ];
 
 function sectionTheme(sec: SectionInfo, fallbackIdx: number): { band: string; pill: string; shortLabel: string } {
-  const numMatch = sec.code.match(/\s+(\d+)$/);
+  const numMatch = sec.code.match(/\s+(\d+[A-Z]?|[A-Z])$/);
   const suffix = numMatch ? ` ${numMatch[1]}` : "";
   const isTacet = sec.feel === "tacet";
 

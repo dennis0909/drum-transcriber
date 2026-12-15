@@ -636,6 +636,136 @@ def test_song_form_segmentation_labels_verse_chorus(tmp_path: Path) -> None:
         assert not any(s.code.startswith("Verse") for s in sections[first_outro + 1 :])
 
 
+def test_vocal_aware_intro_and_verse_ab_splitting(tmp_path: Path) -> None:
+    from app.pipeline.stage2_structure import _segment_song_structure
+
+    sr = 22050
+    bar_dur = 2.0
+    n_bars = 92
+    y_mix = np.zeros(int(n_bars * bar_dur * sr), dtype=np.float32)
+    y_voc = np.zeros_like(y_mix)
+
+    prog_intro = [(261.63, 329.63, 392.0), (220.0, 261.63, 329.63), (174.61, 220.0, 261.63), (196.0, 246.94, 293.66)]
+    prog_verse = [(220.0, 261.63, 329.63), (174.61, 220.0, 261.63), (261.63, 329.63, 392.0), (196.0, 246.94, 293.66)]
+    prog_chorus = [(293.66, 369.99, 440.0), (220.0, 277.18, 329.63), (246.94, 293.66, 369.99), (196.0, 246.94, 293.66)]
+    prog_interlude = [(164.81, 196.0, 246.94), (196.0, 246.94, 293.66), (146.83, 185.0, 220.0), (220.0, 277.18, 329.63)]
+    prog_outro = [(164.81, 196.0, 246.94), (130.81, 164.81, 196.0), (146.83, 185.0, 220.0), (246.94, 311.13, 369.99)]
+
+    def _fill_bars(target: np.ndarray, start_bar: int, end_bar: int, prog, amp: float, harmonics: int) -> None:
+        t_bar = np.arange(int(bar_dur * sr), dtype=np.float64) / sr
+        for bi in range(start_bar, end_bar):
+            freqs = prog[(bi - start_bar) % len(prog)]
+            sig = np.zeros_like(t_bar)
+            for f in freqs:
+                for h in range(1, harmonics + 1):
+                    sig += (1.0 / h) * np.sin(2.0 * np.pi * (f * h) * t_bar)
+            sig /= max(1e-6, float(np.max(np.abs(sig))))
+            i0 = int(bi * bar_dur * sr)
+            target[i0 : i0 + len(t_bar)] = (amp * sig).astype(np.float32)
+
+    # Instrumental intro (B5-B19), pickup + Verse 1 (B20-B35), Chorus 1 (B36-B43),
+    # instrumental Interlude (B44-B51), Verse 2 half->std (B52-B67), Chorus 2 (B68-B75), Outro (B76-B87)
+    _fill_bars(y_mix, 4, 19, prog_intro, amp=0.14, harmonics=2)
+    _fill_bars(y_mix, 19, 35, prog_verse, amp=0.10, harmonics=1)
+    _fill_bars(y_mix, 35, 43, prog_chorus, amp=0.30, harmonics=4)
+    _fill_bars(y_mix, 43, 51, prog_interlude, amp=0.22, harmonics=3)
+    _fill_bars(y_mix, 51, 67, prog_verse, amp=0.11, harmonics=1)
+    _fill_bars(y_mix, 67, 75, prog_chorus, amp=0.31, harmonics=4)
+    _fill_bars(y_mix, 75, 87, prog_outro, amp=0.19, harmonics=3)
+
+    # Vocal track: quiet pickup in bar 20 (idx 19), full Verse 1 with breath dip at bar 28 (idx 27),
+    # louder Chorus 1 & 2, Verse 2 (B52-B67), zero vocals in Intro / Interlude / Outro
+    t_bar = np.arange(int(bar_dur * sr), dtype=np.float64) / sr
+    voc_tone = np.sin(2.0 * np.pi * 440.0 * t_bar).astype(np.float32)
+
+    def _set_voc(start_bar: int, end_bar: int, amp: float) -> None:
+        for bi in range(start_bar, end_bar):
+            i0 = int(bi * bar_dur * sr)
+            y_voc[i0 : i0 + len(t_bar)] = amp * voc_tone
+
+    _set_voc(19, 20, 0.0045)  # ~ -50 dB pickup on Bar 20 -> snaps Verse start back from Bar 21 to Bar 20
+    _set_voc(20, 27, 0.14)    # Verse 1A strong vocals (~ -20 dB)
+    _set_voc(27, 28, 0.012)   # Bar 28 breath dip (> 12 dB below median) -> splits Verse 1 into 1A/1B
+    _set_voc(28, 35, 0.15)    # Verse 1B strong vocals
+    _set_voc(35, 43, 0.34)    # Chorus 1 louder vocals
+    _set_voc(51, 59, 0.14)    # Verse 2A (half_time)
+    _set_voc(59, 67, 0.16)    # Verse 2B (standard)
+    _set_voc(67, 75, 0.35)    # Chorus 2 louder vocals
+
+    mix_wav = tmp_path / "song_v.wav"
+    voc_wav = tmp_path / "vocals.wav"
+    silent_voc_wav = tmp_path / "vocals_silent.wav"
+    sf.write(mix_wav, y_mix, sr)
+    sf.write(voc_wav, y_voc, sr)
+    sf.write(silent_voc_wav, np.zeros_like(y_voc), sr)
+
+    bar_frames: list[dict] = []
+    for idx in range(n_bars):
+        bnum = idx + 1
+        t0 = idx * bar_dur
+        t1 = t0 + bar_dur
+        is_tacet = idx < 4 or idx >= 87
+        in_chorus = (35 <= idx < 43) or (67 <= idx < 75)
+        if is_tacet:
+            rms_db, dyn, feel, hh_r, rd_r, cr_r = -90.0, "p", "tacet", 0.0, 0.0, 0.0
+        elif in_chorus:
+            rms_db, dyn, feel, hh_r, rd_r, cr_r = -12.0, "ff", "standard", 0.06, 0.01, 0.04
+        elif 51 <= idx < 59:
+            rms_db, dyn, feel, hh_r, rd_r, cr_r = -23.0, "mp", "half_time", 0.03, 0.01, 0.002
+        else:
+            rms_db, dyn, feel, hh_r, rd_r, cr_r = -22.0, "mf", "standard", 0.03, 0.01, 0.003
+
+        bar_frames.append(
+            {
+                "bar": bnum,
+                "start_sec": t0,
+                "end_sec": t1,
+                "beat_times": [t0 + k * 0.5 for k in range(4)],
+                "local_bpm": 120.0,
+                "is_tacet": is_tacet,
+                "drums_rms_db": rms_db,
+                "hh_rms": hh_r,
+                "ride_rms": rd_r,
+                "crash_rms": cr_r,
+                "dynamics": dyn,
+                "feel": feel,
+            }
+        )
+
+    sections = _segment_song_structure(mix_wav, bar_frames, stems={"vocals": voc_wav})
+    assert sections
+    # 1. Instrumental Intro stays Intro all the way up to pickup Bar 20 (end_bar == 19)
+    active_intro = [s for s in sections if s.code == "Intro" and s.feel != "tacet"]
+    assert active_intro and active_intro[-1].end_bar == 19, [s.model_dump() for s in sections[:4]]
+
+    # 2. Verse 1 splits into Verse 1A (B20-27) & Verse 1B (B28-35); Verse 2 splits into Verse 2A & 2B
+    by_code = {s.code: s for s in sections}
+    assert "Verse 1A" in by_code and "Verse 1B" in by_code, [s.code for s in sections]
+    assert by_code["Verse 1A"].start_bar == 20 and by_code["Verse 1B"].end_bar == 35
+    assert "主歌 1A" in by_code["Verse 1A"].name and "主歌 1B" in by_code["Verse 1B"].name
+    assert "Verse 2A" in by_code and "Verse 2B" in by_code, [s.code for s in sections]
+
+    # 3. Instrumental Interlude (B44-51) must not be mislabeled Verse or Chorus
+    interludes = [s for s in sections if s.code.startswith("Interlude")]
+    assert any(s.start_bar <= 45 and s.end_bar >= 50 for s in interludes), [s.code for s in sections]
+
+    # 4. No Pre-Chorus or Interlude may appear before Verse 1A
+    assert not any(
+        (s.code.startswith("Pre-Chorus") or s.code.startswith("Interlude"))
+        and s.end_bar < by_code["Verse 1A"].start_bar
+        for s in sections
+    ), [s.code for s in sections]
+
+    # 5. Strict uniqueness of non-fixed section codes
+    named_codes = [s.code for s in sections if s.code not in ("Intro", "Break", "Outro")]
+    assert len(named_codes) == len(set(named_codes)), f"Duplicate section codes: {named_codes}"
+
+    # 6. Silent vocals WAV gracefully falls back without failing
+    fallback_secs = _segment_song_structure(mix_wav, bar_frames, stems={"vocals": silent_voc_wav})
+    assert len(fallback_secs) >= 4
+    assert fallback_secs[0].code == "Intro" and fallback_secs[-1].code == "Outro"
+
+
 def test_pdf_renders_song_form_section_pills() -> None:
     from app.pipeline.stage5_pdf import render_score_html, render_score_systems_payload
 
@@ -645,7 +775,7 @@ def test_pdf_renders_song_form_section_pills() -> None:
     sc = ScoreDocument.model_validate_json((REAL_PROJECT / "score.json").read_text(encoding="utf-8")).model_copy(deep=True)
     sample_roles = [
         ("Intro", "前奏 (無鼓)"),
-        ("Verse 1", "主歌 1"),
+        ("Verse 1A", "主歌 1A"),
         ("Pre-Chorus 1", "導歌 1"),
         ("Chorus 1", "副歌 1"),
         ("Bridge", "橋段"),
@@ -664,11 +794,13 @@ def test_pdf_renders_song_form_section_pills() -> None:
 
     html_out = render_score_html(sc)
     payload = render_score_systems_payload(sc)
+    assert "Verse 1A" in html_out
     assert "Pre-Chorus 1" in html_out
     assert "Chorus 1" in html_out
     assert "#b45309" in html_out
 
     all_svgs = "\n".join(sys_obj["svg"] for sys_obj in payload["systems"])
+    assert "Verse 1A" in all_svgs
     assert "Pre-Chorus 1" in all_svgs
     assert "Chorus 1" in all_svgs
     assert 'fill="#b45309"' in all_svgs

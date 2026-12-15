@@ -719,38 +719,126 @@ def _chroma_seq_similarity(ca: np.ndarray, cb: np.ndarray) -> float:
     return max(0.0, best)
 
 
+def _resolve_vocals_path(stems: Optional[dict[str, Path]]) -> Optional[Path]:
+    """Locate isolated vocals WAV from stems mapping or sibling Stage 1 / Stage 1C directories."""
+    if not stems:
+        return None
+    if stems.get("vocals") and Path(stems["vocals"]).exists():
+        return Path(stems["vocals"])
+    if stems.get("no_drums"):
+        stems_dir = Path(stems["no_drums"]).parent
+        for cand in (stems_dir / "vocals.wav", stems_dir / "instruments" / "vocals.wav"):
+            if cand.exists():
+                return cand
+    return None
+
+
+def _compute_vocal_activity(
+    voc_path: Optional[Path],
+    bar_frames: list[dict],
+    sr: int,
+    active_idx: list[int],
+) -> tuple[bool, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute per-bar vocal RMS (dB), smoothed vocal-active mask, and normalized vocal energy."""
+    n_bars = len(bar_frames)
+    voc_db = np.full(n_bars, -90.0, dtype=np.float64)
+    voc_region = np.zeros(n_bars, dtype=bool)
+    voc_strong = np.zeros(n_bars, dtype=bool)
+    voc_z = np.zeros(n_bars, dtype=np.float64)
+    if voc_path is None:
+        return False, voc_db, voc_region, voc_strong, voc_z
+
+    y_voc, _ = _load_mono_22k(voc_path)
+    for i, b in enumerate(bar_frames):
+        s0 = max(0, int(round(b["start_sec"] * sr)))
+        s1 = min(len(y_voc), max(s0 + 1, int(round(b["end_sec"] * sr))))
+        if s1 > s0:
+            voc_db[i] = float(20.0 * np.log10(np.sqrt(np.mean(y_voc[s0:s1] ** 2) + 1e-12)))
+
+    voc_p90 = float(np.percentile(voc_db[active_idx], 90))
+    voc_thr = max(-42.0, voc_p90 - 18.0)
+    voc_strong = voc_db >= voc_thr
+    if voc_p90 <= -42.0 or float(np.mean(voc_strong[active_idx])) < 0.15:
+        return False, voc_db, voc_region, voc_strong, voc_z
+
+    voc_region = voc_strong.copy()
+    # Bridge short instrumental breaths (<= 2 bars) inside vocal phrases
+    i = 0
+    while i < n_bars:
+        if not voc_region[i]:
+            j = i
+            while j < n_bars and not voc_region[j]:
+                j += 1
+            if i > 0 and j < n_bars and (j - i) <= 2:
+                voc_region[i:j] = True
+            i = j
+        else:
+            i += 1
+
+    # Drop isolated vocal blips (<= 3 bars) surrounded by >= 3 instrumental bars
+    i = 0
+    while i < n_bars:
+        if voc_region[i]:
+            j = i
+            while j < n_bars and voc_region[j]:
+                j += 1
+            if (
+                (j - i) <= 3
+                and (i == 0 or not any(voc_region[max(0, i - 3) : i]))
+                and (j == n_bars or not any(voc_region[j : min(n_bars, j + 3)]))
+            ):
+                voc_region[i:j] = False
+            i = j
+        else:
+            i += 1
+
+    v_idx = [k for k in active_idx if voc_strong[k]] or active_idx
+    v_mu = float(np.mean(voc_db[v_idx]))
+    v_sd = float(np.std(voc_db[v_idx])) + 1e-6
+    voc_z = np.clip((voc_db - v_mu) / v_sd, -3.0, 3.0)
+    return True, voc_db, voc_region, voc_strong, voc_z
+
+
 def _assign_song_form_roles(
     segs: list[dict],
     bar_frames: list[dict],
     active_count: int,
-    mix_z: np.ndarray,
     drum_z: np.ndarray,
-    cymbal_modes: list[str],
     C_norm: np.ndarray,
     T_norm: np.ndarray,
+    use_vocals: bool,
+    voc_db: np.ndarray,
+    make_seg: Callable[[int, int], dict],
 ) -> list[dict]:
-    """Cluster active segments by harmonic/timbral similarity and label musical song-form roles."""
-    act_seg_idxs = [idx for idx, s in enumerate(segs) if not s["is_tacet"]]
-    m_act = len(act_seg_idxs)
+    """Cluster vocal/active segments by harmonic/timbral similarity and label song-form roles."""
+    cand_seg_idxs = [idx for idx, s in enumerate(segs) if not s["is_tacet"] and (not use_vocals or s["is_vocal"])]
+    if not cand_seg_idxs:
+        cand_seg_idxs = [idx for idx, s in enumerate(segs) if not s["is_tacet"]]
+
+    m_act = len(cand_seg_idxs)
     if m_act >= 2:
         sim_mat = np.eye(m_act, dtype=np.float64)
         for a_i in range(m_act):
-            sa = segs[act_seg_idxs[a_i]]
+            sa = segs[cand_seg_idxs[a_i]]
             ca = C_norm[sa["i0"] : sa["i1"] + 1]
             ta = np.mean(T_norm[sa["i0"] : sa["i1"] + 1], axis=0)
             ta /= np.linalg.norm(ta) + 1e-8
             for b_i in range(a_i + 1, m_act):
-                sb = segs[act_seg_idxs[b_i]]
+                sb = segs[cand_seg_idxs[b_i]]
                 cb = C_norm[sb["i0"] : sb["i1"] + 1]
                 tb = np.mean(T_norm[sb["i0"] : sb["i1"] + 1], axis=0)
                 tb /= np.linalg.norm(tb) + 1e-8
 
                 sim_c = _chroma_seq_similarity(ca, cb)
                 sim_t = max(0.0, float(np.dot(ta, tb)))
-                dmix = abs(sa["z_mix"] - sb["z_mix"])
-                sim_e = float(np.exp(-dmix / 1.15))
-                e_gate = float(np.exp(-max(0.0, dmix - 0.85) / 0.75))
-                feel_pen = 0.85 if sa["feel"] != sb["feel"] else 1.0
+                if use_vocals:
+                    d_loud = 0.55 * abs(sa["z_voc"] - sb["z_voc"]) + 0.45 * abs(sa["z_mix"] - sb["z_mix"])
+                    feel_pen = 0.95 if sa["feel"] != sb["feel"] else 1.0
+                else:
+                    d_loud = abs(sa["z_mix"] - sb["z_mix"])
+                    feel_pen = 0.90 if sa["feel"] != sb["feel"] else 1.0
+                sim_e = float(np.exp(-d_loud / 1.15))
+                e_gate = float(np.exp(-max(0.0, d_loud - 0.85) / 0.75))
                 s_ab = float(np.clip(feel_pen * e_gate * (0.58 * sim_c + 0.22 * sim_t + 0.20 * sim_e), 0.0, 1.0))
                 sim_mat[a_i, b_i] = sim_mat[b_i, a_i] = s_ab
 
@@ -764,28 +852,30 @@ def _assign_song_form_roles(
         )
         labels = clu.fit_predict(dist_mat)
         for a_i, lbl in enumerate(labels):
-            segs[act_seg_idxs[a_i]]["cid"] = int(lbl)
+            segs[cand_seg_idxs[a_i]]["cid"] = int(lbl)
     elif m_act == 1:
-        segs[act_seg_idxs[0]]["cid"] = 0
+        segs[cand_seg_idxs[0]]["cid"] = 0
 
-    act_segs = [s for s in segs if not s["is_tacet"]]
-    if not act_segs:
+    voc_segs = [segs[idx] for idx in cand_seg_idxs]
+    if not voc_segs:
         for idx, s in enumerate(segs):
             s["role"] = "Intro" if idx == 0 else ("Outro" if idx == len(segs) - 1 else "Break")
         return segs
 
     by_cid: dict[int, list[int]] = {}
-    for ai, s in enumerate(act_segs):
+    for ai, s in enumerate(voc_segs):
         by_cid.setdefault(s["cid"], []).append(ai)
 
     def _is_bookend_only(cid: int) -> bool:
+        if use_vocals:
+            return False
         idxs = by_cid[cid]
-        return all(act_segs[k]["pos_mid"] < 0.14 or act_segs[k]["pos_mid"] > 0.82 for k in idxs)
+        return all(voc_segs[k]["pos_mid"] < 0.14 or voc_segs[k]["pos_mid"] > 0.82 for k in idxs)
 
     repeating = [
         cid
         for cid, idxs in by_cid.items()
-        if len(idxs) >= 2 and sum(act_segs[k]["len"] for k in idxs) >= 6 and not _is_bookend_only(cid)
+        if len(idxs) >= 2 and sum(voc_segs[k]["len"] for k in idxs) >= 6 and not _is_bookend_only(cid)
     ]
     truly_repeating = [
         cid for cid in repeating if any(b - a >= 2 for a, b in zip(by_cid[cid], by_cid[cid][1:]))
@@ -794,44 +884,50 @@ def _assign_song_form_roles(
 
     chorus_cid: Optional[int] = None
     if cand_ch:
+        has_any_late_cluster = any(max(voc_segs[k]["pos_mid"] for k in by_cid[c]) >= 0.62 for c in cand_ch)
+
         def _c_score(cid: int) -> float:
             idxs = by_cid[cid]
-            e_comb = float(np.mean([act_segs[k]["energy"] for k in idxs]))
-            e_mix = float(np.mean([act_segs[k]["z_mix"] for k in idxs]))
-            cd = float(np.mean([act_segs[k]["cym_drive"] for k in idxs]))
-            tot_b = sum(act_segs[k]["len"] for k in idxs)
-            cov = tot_b / max(1, active_count)
-            has_late = 1.0 if max(act_segs[k]["pos_mid"] for k in idxs) >= 0.45 else 0.0
-            starts_early_pen = -0.65 if act_segs[idxs[0]]["pos_mid"] < 0.12 else 0.0
-            n_body = sum(1 for k in idxs if 0.12 <= act_segs[k]["pos_mid"] <= 0.88)
+            e_comb = float(np.mean([voc_segs[k]["energy"] for k in idxs]))
+            e_mix = float(np.mean([voc_segs[k]["z_mix"] for k in idxs]))
+            e_voc = float(np.mean([voc_segs[k]["z_voc"] for k in idxs])) if use_vocals else 0.0
+            cd = float(np.mean([voc_segs[k]["cym_drive"] for k in idxs]))
+            cov = sum(voc_segs[k]["len"] for k in idxs) / max(1, active_count)
+            max_pos = max(voc_segs[k]["pos_mid"] for k in idxs)
+            has_late = (
+                1.0 if max_pos >= 0.62 else (0.3 if max_pos >= 0.45 else (-0.6 if has_any_late_cluster else 0.0))
+            )
+            early_pen = -0.65 if (not use_vocals and voc_segs[idxs[0]]["pos_mid"] < 0.12) else 0.0
             return (
-                1.55 * e_comb
-                + 0.70 * e_mix
-                + 0.40 * cd
+                1.50 * e_comb
+                + 0.60 * e_mix
+                + 0.80 * e_voc
+                + 0.35 * cd
                 + 0.35 * min(cov, 0.40)
-                + 0.35 * has_late
-                + 0.10 * min(n_body, 3)
-                + starts_early_pen
+                + 0.65 * has_late
+                + early_pen
             )
 
         chorus_cid = max(cand_ch, key=_c_score)
-        best_ch_mix = float(np.mean([act_segs[k]["z_mix"] for k in by_cid[chorus_cid]]))
-        max_int_mix = max(
-            (s["z_mix"] for s in act_segs if 0.15 <= s["pos_mid"] <= 0.88 and s["len"] >= 4),
-            default=best_ch_mix,
+        best_ch_e = float(np.mean([voc_segs[k]["energy"] for k in by_cid[chorus_cid]]))
+        max_int_e = max(
+            (s["energy"] for s in voc_segs if 0.15 <= s["pos_mid"] <= 0.88 and s["len"] >= 4),
+            default=best_ch_e,
         )
-        if best_ch_mix < -0.15 and max_int_mix - best_ch_mix > 0.65:
+        if best_ch_e < -0.15 and max_int_e - best_ch_e > 0.65:
             chorus_cid = None
 
     if chorus_cid is None:
-        cands = [ai for ai, s in enumerate(act_segs) if s["len"] >= 4 and 0.15 <= s["pos_mid"] <= 0.88] or list(
-            range(len(act_segs))
+        cands = [ai for ai, s in enumerate(voc_segs) if s["len"] >= 4 and 0.15 <= s["pos_mid"] <= 0.90] or list(
+            range(len(voc_segs))
         )
         best_ai = max(
             cands,
-            key=lambda ai: act_segs[ai]["energy"] + 0.5 * act_segs[ai]["z_mix"] + 0.3 * act_segs[ai]["cym_drive"],
+            key=lambda ai: voc_segs[ai]["energy"]
+            + 0.5 * voc_segs[ai]["z_mix"]
+            + (0.6 * voc_segs[ai]["z_voc"] if use_vocals else 0.0),
         )
-        chorus_cid = act_segs[best_ai]["cid"]
+        chorus_cid = voc_segs[best_ai]["cid"]
 
     chorus_ais = sorted(by_cid[chorus_cid])
     first_ch = chorus_ais[0]
@@ -844,107 +940,215 @@ def _assign_song_form_roles(
             idxs = [k for k in by_cid[cid] if k < last_ch]
             if not idxs:
                 return -9.0
+            tot_bars_pre = sum(voc_segs[k]["len"] for k in idxs)
+            if tot_bars_pre < 5:
+                return -7.0
             cnt = len(idxs)
-            e_mix = float(np.mean([act_segs[k]["z_mix"] for k in idxs]))
-            e_comb = float(np.mean([act_segs[k]["energy"] for k in idxs]))
-            mean_len = float(np.mean([act_segs[k]["len"] for k in idxs]))
+            e_mix = float(np.mean([voc_segs[k]["z_mix"] for k in idxs]))
+            e_voc = float(np.mean([voc_segs[k]["z_voc"] for k in idxs])) if use_vocals else 0.0
+            e_comb = float(np.mean([voc_segs[k]["energy"] for k in idxs]))
+            cov_pre = tot_bars_pre / max(1, active_count)
             before_first_ch = 1.0 if any(k < first_ch for k in idxs) else 0.0
             precedes_ch = sum(1 for k in idxs if (k + 1 in chorus_ais) or (k + 2 in chorus_ais))
-            starts_bar0_pen = -0.60 if (0 in idxs and act_segs[0]["pos_mid"] < 0.10 and first_ch >= 2) else 0.0
+            starts_bar0_pen = (
+                -0.60 if (not use_vocals and 0 in idxs and voc_segs[0]["pos_mid"] < 0.10 and first_ch >= 2) else 0.0
+            )
+            whisper_pen = -0.80 if (use_vocals and e_voc < -1.6) else 0.0
             return (
                 0.80 * min(cnt, 3)
                 + 0.75 * before_first_ch
                 + 0.45 * min(precedes_ch, 2)
-                - 0.65 * e_mix
-                - 0.25 * e_comb
-                + 0.25 * min(mean_len / 12.0, 1.2)
+                + 1.20 * min(cov_pre, 0.35)
+                - 0.55 * e_mix
+                - 0.40 * e_voc
+                - 0.20 * e_comb
                 + starts_bar0_pen
+                + whisper_pen
             )
 
         best_v = max(other_cids, key=_v_score)
         if _v_score(best_v) > -5.0:
             verse_cid = best_v
 
-    for ai, s in enumerate(act_segs):
+    for ai, s in enumerate(voc_segs):
         if s["cid"] == chorus_cid:
             s["role"] = "Chorus"
-        elif ai > last_ch:
+        elif ai > last_ch and s["pos_mid"] >= 0.70:
             s["role"] = "Outro"
         elif verse_cid is not None and s["cid"] == verse_cid:
             s["role"] = "Verse"
 
-    for ai in range(first_ch):
-        if act_segs[ai]["role"] != "":
-            break
-        if ai == 0 or act_segs[ai]["pos_mid"] < 0.18:
-            act_segs[ai]["role"] = "Intro"
+    # Promote an immediately adjacent Verse-B sibling that has Verse-level vocal loudness (e.g. feel shift A->B)
+    if verse_cid is not None and use_vocals:
+        v_zvoc = float(np.mean([s["z_voc"] for s in voc_segs if s["role"] == "Verse"]))
+        c_zvoc = float(np.mean([s["z_voc"] for s in voc_segs if s["role"] == "Chorus"]))
+        for ai, s in enumerate(voc_segs):
+            if s["role"] == "" and ai > 0 and voc_segs[ai - 1]["role"] == "Verse":
+                prev_s = voc_segs[ai - 1]
+                prev_already_paired = (
+                    ai >= 2
+                    and voc_segs[ai - 2]["role"] == "Verse"
+                    and prev_s["i0"] == voc_segs[ai - 2]["i1"] + 1
+                )
+                precedes_chorus = (
+                    ai + 1 < len(voc_segs)
+                    and voc_segs[ai + 1]["role"] == "Chorus"
+                    and s["i1"] + 1 == voc_segs[ai + 1]["i0"]
+                )
+                if (
+                    not prev_already_paired
+                    and not precedes_chorus
+                    and s["i0"] == prev_s["i1"] + 1
+                    and abs(s["z_voc"] - v_zvoc) <= 0.65
+                    and s["z_voc"] < c_zvoc - 0.4
+                ):
+                    s["role"] = "Verse"
 
-    has_verse_before_ch1 = any(act_segs[k]["role"] == "Verse" for k in range(first_ch))
+    if not use_vocals:
+        for ai in range(first_ch):
+            if voc_segs[ai]["role"] != "":
+                break
+            if ai == 0 or voc_segs[ai]["pos_mid"] < 0.18:
+                voc_segs[ai]["role"] = "Intro"
+
+    has_verse_before_ch1 = any(voc_segs[k]["role"] == "Verse" for k in range(first_ch))
     pre_cids: set[int] = set()
-    for ai, s in enumerate(act_segs):
+    for ai, s in enumerate(voc_segs):
         if (
             s["role"] == ""
-            and ai + 1 < len(act_segs)
-            and act_segs[ai + 1]["role"] == "Chorus"
+            and ai + 1 < len(voc_segs)
+            and voc_segs[ai + 1]["role"] == "Chorus"
             and ai > 0
             and (ai > first_ch or has_verse_before_ch1)
+            and s["i1"] + 1 == voc_segs[ai + 1]["i0"]
         ):
-            if act_segs[ai - 1]["role"] in ("Verse", "Intro") or s["cid"] in pre_cids or s["pos_mid"] < 0.65:
+            if voc_segs[ai - 1]["role"] in ("Verse", "Intro") or s["cid"] in pre_cids or s["pos_mid"] < 0.65:
                 s["role"] = "Pre-Chorus"
                 pre_cids.add(s["cid"])
-    for ai, s in enumerate(act_segs):
-        if s["role"] == "" and s["cid"] in pre_cids and ai + 1 < len(act_segs) and act_segs[ai + 1]["role"] == "Chorus":
+    for ai, s in enumerate(voc_segs):
+        if s["role"] == "" and s["cid"] in pre_cids and ai + 1 < len(voc_segs) and voc_segs[ai + 1]["role"] == "Chorus":
             s["role"] = "Pre-Chorus"
 
-    intro_cids = {x["cid"] for x in act_segs if x["role"] == "Intro"}
-    for ai, s in enumerate(act_segs):
+    intro_cids = {x["cid"] for x in voc_segs if x["role"] == "Intro"}
+    first_verse = next((k for k in range(first_ch) if voc_segs[k]["role"] == "Verse"), None)
+    for ai, s in enumerate(voc_segs):
         if s["role"] != "":
             continue
         if ai < first_ch:
-            s["role"] = "Verse" if not any(act_segs[k]["role"] == "Verse" for k in range(first_ch)) else "Interlude"
-        else:
-            if s["cid"] in intro_cids:
-                s["role"] = "Interlude"
-            elif s["pos_mid"] >= 0.45 and not any(x["role"] == "Bridge" for x in act_segs[:ai]):
-                s["role"] = "Bridge"
-            elif s["pos_mid"] >= 0.45 and s["feel"] == "half_time":
-                s["role"] = "Bridge"
+            if first_verse is None:
+                s["role"] = "Verse"
+            elif ai < first_verse:
+                s["role"] = "Intro"
             else:
-                s["role"] = "Interlude"
+                s["role"] = "Pre-Chorus"
+        elif ai > last_ch:
+            s["role"] = "Outro" if s["pos_mid"] >= 0.70 else "Bridge"
+        elif s["cid"] in intro_cids:
+            s["role"] = "Interlude"
+        elif s["pos_mid"] >= 0.45 and not any(x["role"] == "Bridge" for x in voc_segs[:ai]):
+            s["role"] = "Bridge"
+        else:
+            s["role"] = "Interlude"
 
+    # Assign tacet spans and instrumental (non-vocal) spans between vocal sections
+    first_body_idx = next(
+        (idx for idx, s in enumerate(segs) if not s["is_tacet"] and s["role"] not in ("", "Intro")),
+        len(segs),
+    )
+    last_voc_idx = max((idx for idx, s in enumerate(segs) if not s["is_tacet"] and s["role"] != ""), default=-1)
+    last_ch_idx = max((idx for idx, s in enumerate(segs) if s["role"] == "Chorus"), default=last_voc_idx)
     for idx, s in enumerate(segs):
         if s["is_tacet"]:
             s["role"] = "Intro" if idx == 0 else ("Outro" if idx == len(segs) - 1 else "Break")
+        elif s["role"] == "":
+            if idx < first_body_idx:
+                s["role"] = "Intro"
+            elif idx > last_voc_idx or (idx > last_ch_idx and s["pos_mid"] >= 0.82):
+                s["role"] = "Outro"
+            else:
+                s["role"] = "Interlude"
 
-    # Merge consecutive active segments sharing the same musical role and feel
-    final_segs: list[dict] = []
+    # Merge adjacent same-role segments while preserving distinct Intro parts and Verse A/B halves
+    merged: list[dict] = []
     for s in segs:
-        if (
-            final_segs
+        if merged and s["is_tacet"] and merged[-1]["is_tacet"] and s["role"] == merged[-1]["role"]:
+            prev = merged[-1]
+            upd = make_seg(prev["i0"], s["i1"])
+            upd["cid"] = prev["cid"]
+            upd["role"] = prev["role"]
+            merged[-1] = upd
+        elif (
+            merged
             and not s["is_tacet"]
-            and not final_segs[-1]["is_tacet"]
-            and s["role"] == final_segs[-1]["role"]
-            and s["feel"] == final_segs[-1]["feel"]
-        ):
-            prev = final_segs[-1]
-            i0, i1 = prev["i0"], s["i1"]
-            prev["i1"] = i1
-            prev["len"] = i1 - i0 + 1
-            prev["z_mix"] = float(np.mean(mix_z[i0 : i1 + 1]))
-            prev["z_drum"] = float(np.mean(drum_z[i0 : i1 + 1]))
-            prev["energy"] = 0.55 * prev["z_mix"] + 0.45 * prev["z_drum"]
-            prev["cym_drive"] = float(
-                np.mean(
-                    [
-                        1.0 if (cymbal_modes[k] == "crash" or bar_frames[k]["crash_rms"] > 0.025) else 0.0
-                        for k in range(i0, i1 + 1)
-                    ]
+            and not merged[-1]["is_tacet"]
+            and s["role"] == merged[-1]["role"]
+            and s["feel"] == merged[-1]["feel"]
+            and (
+                (s["role"] in ("Outro", "Interlude", "Chorus", "Bridge"))
+                or (
+                    s["role"] == "Intro"
+                    and (merged[-1]["len"] + s["len"] <= 18 or abs(s["z_mix"] - merged[-1]["z_mix"]) < 0.70)
+                )
+                or (
+                    s["role"] == "Verse"
+                    and abs(s["z_drum"] - merged[-1]["z_drum"]) < 0.55
+                    and abs(s["z_mix"] - merged[-1]["z_mix"]) < 0.55
+                    and merged[-1]["len"] + s["len"] <= 12
                 )
             )
+        ):
+            prev = merged[-1]
+            upd = make_seg(prev["i0"], s["i1"])
+            upd["cid"] = prev["cid"]
+            upd["role"] = prev["role"]
+            merged[-1] = upd
         else:
-            final_segs.append(s)
+            merged.append(s)
 
-    return final_segs
+    # Sub-split standalone long Verses (>= 14 bars) into A/B halves on genuine internal cues
+    split_segs: list[dict] = []
+    for idx_m, s in enumerate(merged):
+        adj_prev_v = idx_m > 0 and not merged[idx_m - 1]["is_tacet"] and merged[idx_m - 1]["role"] == "Verse"
+        adj_next_v = (
+            idx_m + 1 < len(merged) and not merged[idx_m + 1]["is_tacet"] and merged[idx_m + 1]["role"] == "Verse"
+        )
+        if not s["is_tacet"] and s["role"] == "Verse" and s["len"] >= 14 and not (adj_prev_v or adj_next_v):
+            i0, i1 = s["i0"], s["i1"]
+            lo, hi = i0 + 6, i1 - 5
+            best_p: Optional[int] = None
+            best_sc = 0.0
+            seg_vmed = float(np.median(voc_db[i0 : i1 + 1])) if use_vocals else -90.0
+            for p in range(lo, hi + 1):
+                sc = 0.0
+                if use_vocals and voc_db[p] <= seg_vmed - 12.0:
+                    sc += 2.0
+                if bar_frames[p]["feel"] != bar_frames[p - 1]["feel"]:
+                    sc += 1.5
+                pre_d = float(np.mean(drum_z[max(i0, p - 4) : p]))
+                post_d = float(np.mean(drum_z[p : min(i1 + 1, p + 4)]))
+                if abs(post_d - pre_d) >= 0.65:
+                    sc += 1.0
+                w = min(p - i0, i1 - p + 1)
+                if w >= 6:
+                    rep = float(np.mean(np.sum(C_norm[i0 : i0 + w] * C_norm[p : p + w], axis=1)))
+                    if rep >= 0.45:
+                        sc += 0.9 * rep
+                if sc > 0.0 and ((p - i0) % 4 == 0):
+                    sc += 0.4
+                if sc > best_sc:
+                    best_sc, best_p = sc, p
+            if best_p is not None and best_sc >= 1.4:
+                s1 = make_seg(i0, best_p - 1)
+                s1["cid"] = s["cid"]
+                s1["role"] = "Verse"
+                s2 = make_seg(best_p, i1)
+                s2["cid"] = s["cid"]
+                s2["role"] = "Verse"
+                split_segs.extend([s1, s2])
+                continue
+        split_segs.append(s)
+
+    return split_segs
 
 
 def _segment_song_structure(
@@ -1035,6 +1239,11 @@ def _segment_song_structure(
         else:
             cymbal_modes.append("hh")
 
+    voc_path = _resolve_vocals_path(stems)
+    use_vocals, voc_db, voc_region, voc_strong, voc_z = _compute_vocal_activity(
+        voc_path, bar_frames, sr, active_idx
+    )
+
     # Center chroma across active bars so song-key DC floor does not inflate unrelated similarities
     C_cent = _zscore_active(C_bar, active_idx)
     C_norm = C_cent / (np.linalg.norm(C_cent, axis=1, keepdims=True) + 1e-8)
@@ -1053,16 +1262,18 @@ def _segment_song_structure(
     drum_z = _zscore_active(np.array([b["drums_rms_db"] for b in bar_frames], dtype=np.float64)[:, None], active_idx)[:, 0]
     D_z = _zscore_active(drum_feats, active_idx)
 
-    X = np.hstack(
-        [
-            1.25 * C_cent / np.sqrt(12.0),
-            0.95 * _zscore_active(M_bar, active_idx) / np.sqrt(12.0),
-            0.80 * _zscore_active(K_bar, active_idx) / np.sqrt(max(1, contrast.shape[0])),
-            0.75 * mix_z[:, None],
-            0.55 * harm_z[:, None],
-            0.65 * D_z / 2.0,
-        ]
-    )
+    X_parts = [
+        1.25 * C_cent / np.sqrt(12.0),
+        0.95 * _zscore_active(M_bar, active_idx) / np.sqrt(12.0),
+        0.80 * _zscore_active(K_bar, active_idx) / np.sqrt(max(1, contrast.shape[0])),
+        0.75 * mix_z[:, None],
+        0.55 * harm_z[:, None],
+        0.65 * D_z / 2.0,
+    ]
+    if use_vocals:
+        X_parts.append(0.95 * voc_region.astype(np.float64)[:, None])
+        X_parts.append(0.55 * np.where(voc_strong, voc_z, -1.5)[:, None])
+    X = np.hstack(X_parts)
     Xn = X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-8)
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         ssm = Xn @ Xn.T
@@ -1101,7 +1312,33 @@ def _segment_song_structure(
         if bar_frames[i]["is_tacet"] != bar_frames[i - 1]["is_tacet"]:
             boundaries.add(i)
 
-    # 2. Sustained feel transitions (half_time <-> standard)
+    # 2. Sustained Vocal <-> Instrumental transitions with 1-bar pickup/anacrusis snap
+    if use_vocals:
+        ins_floor = float(np.percentile(voc_db[~voc_region], 50)) if np.any(~voc_region) else -80.0
+        v_runs: list[tuple[int, int, bool]] = []
+        i = 0
+        while i < n_bars:
+            j = i
+            while j < n_bars and voc_region[j] == voc_region[i]:
+                j += 1
+            v_runs.append((i, j, bool(voc_region[i])))
+            i = j
+        for r_idx in range(1, len(v_runs)):
+            a, b, is_v = v_runs[r_idx]
+            prev_a, prev_b, _ = v_runs[r_idx - 1]
+            if (b - a) >= 3 and (prev_b - prev_a) >= 3 and not bar_frames[a]["is_tacet"]:
+                bnd = a
+                if is_v and a > 1 and not bar_frames[a - 1]["is_tacet"]:
+                    has_pickup_voc = voc_db[a - 1] >= max(-65.0, ins_floor + 12.0)
+                    feel_shifted_prev = bar_frames[a - 1]["feel"] != bar_frames[a - 2]["feel"]
+                    nov_prev_higher = novelty[a - 1] > novelty[a] * 1.05
+                    if has_pickup_voc or feel_shifted_prev or nov_prev_higher:
+                        bnd = a - 1
+                        voc_region[a - 1] = True
+                if all(abs(bnd - existing) >= 3 for existing in boundaries):
+                    boundaries.add(bnd)
+
+    # 3. Sustained feel transitions (half_time <-> standard)
     for i in range(1, n_bars):
         f_prev, f_cur = bar_frames[i - 1]["feel"], bar_frames[i]["feel"]
         if "tacet" not in (f_prev, f_cur) and f_prev != f_cur:
@@ -1111,7 +1348,7 @@ def _segment_song_structure(
                 if all(abs(i - b) >= min_sec_bars for b in boundaries):
                     boundaries.add(i)
 
-    # 3. Acoustic + lag novelty peaks ranked by prominence
+    # 4. Acoustic + lag novelty peaks ranked by prominence
     if np.max(novelty) > 0:
         peaks = librosa.util.peak_pick(
             novelty,
@@ -1131,7 +1368,7 @@ def _segment_song_structure(
             if all(abs(p - b) >= min_sec_bars for b in boundaries):
                 boundaries.add(p)
 
-    # 4. Sustained cymbal regime shifts supported by >= median structural novelty
+    # 5. Sustained cymbal regime shifts supported by >= median structural novelty
     for i in range(1, n_bars):
         if (
             cymbal_modes[i] != "tacet"
@@ -1144,7 +1381,7 @@ def _segment_song_structure(
             if all(abs(i - b) >= min_sec_bars for b in boundaries):
                 boundaries.add(i)
 
-    # 5. Split overlong active spans (> ~28s) at strongest internal novelty peak
+    # 6. Split overlong active spans (> ~28s) at strongest internal novelty peak
     max_span_bars = max(16, int(round(28.0 / max(med_bar_dur, 0.5))))
     changed = True
     while changed:
@@ -1169,9 +1406,9 @@ def _segment_song_structure(
     ]
     spans = [(i0, i1) for i0, i1 in spans if i1 >= i0]
 
-    segs: list[dict] = []
-    for i0, i1 in spans:
+    def _make_seg(i0: int, i1: int) -> dict:
         sub_bars = bar_frames[i0 : i1 + 1]
+        seg_len = i1 - i0 + 1
         is_all_tacet = all(b["is_tacet"] for b in sub_bars)
         e_mix = float(np.mean(mix_z[i0 : i1 + 1]))
         e_drum = float(np.mean(drum_z[i0 : i1 + 1]))
@@ -1185,68 +1422,105 @@ def _segment_song_structure(
                 ]
             )
         )
-        segs.append(
-            {
-                "i0": i0,
-                "i1": i1,
-                "len": i1 - i0 + 1,
-                "is_tacet": is_all_tacet,
-                "z_mix": e_mix,
-                "z_drum": e_drum,
-                "energy": 0.55 * e_mix + 0.45 * e_drum,
-                "cym_drive": cym_drive,
-                "pos_mid": 0.5 * (i0 + i1) / max(1, n_bars - 1),
-                "feel": dom_feel,
-                "cid": -1,
-                "role": "",
-            }
+        v_str_frac = float(np.mean(voc_strong[i0 : i1 + 1])) if use_vocals else 1.0
+        v_reg_frac = float(np.mean(voc_region[i0 : i1 + 1])) if use_vocals else 1.0
+        v_str_vals = [voc_z[k] for k in range(i0, i1 + 1) if voc_strong[k]] if use_vocals else []
+        z_voc = float(np.mean(v_str_vals)) if v_str_vals else -1.5
+        # Whisper/bleed gate: short segments with near-floor vocals do not count as sung song-form sections
+        is_voc = (not is_all_tacet) and (
+            (not use_vocals)
+            or (v_reg_frac >= 0.50 and v_str_frac >= 0.40 and (z_voc > -1.6 or seg_len >= 8))
         )
+        energy = (0.40 * e_mix + 0.30 * e_drum + 0.30 * z_voc) if (use_vocals and is_voc) else (0.55 * e_mix + 0.45 * e_drum)
+        return {
+            "i0": i0,
+            "i1": i1,
+            "len": seg_len,
+            "is_tacet": is_all_tacet,
+            "is_vocal": is_voc,
+            "z_mix": e_mix,
+            "z_drum": e_drum,
+            "z_voc": z_voc,
+            "energy": energy,
+            "cym_drive": cym_drive,
+            "pos_mid": 0.5 * (i0 + i1) / max(1, n_bars - 1),
+            "feel": dom_feel,
+            "cid": -1,
+            "role": "",
+        }
+
+    segs = [_make_seg(i0, i1) for i0, i1 in spans]
 
     final_segs = _assign_song_form_roles(
         segs=segs,
         bar_frames=bar_frames,
         active_count=len(active_idx),
-        mix_z=mix_z,
         drum_z=drum_z,
-        cymbal_modes=cymbal_modes,
         C_norm=C_norm,
         T_norm=T_norm,
+        use_vocals=use_vocals,
+        voc_db=voc_db,
+        make_seg=_make_seg,
     )
 
+    # Group consecutive active Verse halves so Verse 1 -> Verse 1A / Verse 1B, Verse 2 -> Verse 2A / Verse 2B
+    groups: list[tuple[str, list[int]]] = []
+    idx_g = 0
+    while idx_g < len(final_segs):
+        sg = final_segs[idx_g]
+        if not sg["is_tacet"] and sg["role"] == "Verse":
+            end_g = idx_g + 1
+            while end_g < len(final_segs) and not final_segs[end_g]["is_tacet"] and final_segs[end_g]["role"] == "Verse":
+                end_g += 1
+            groups.append(("Verse", list(range(idx_g, end_g))))
+            idx_g = end_g
+        else:
+            groups.append((sg["role"], [idx_g]))
+            idx_g += 1
+
     role_totals: dict[str, int] = {}
-    for s in final_segs:
-        if s["role"] not in _FIXED_SECTION_ROLES:
-            role_totals[s["role"]] = role_totals.get(s["role"], 0) + 1
+    for role, _ in groups:
+        if role not in _FIXED_SECTION_ROLES:
+            role_totals[role] = role_totals.get(role, 0) + 1
 
     role_seen: dict[str, int] = {}
-    sections: list[SectionInfo] = []
+    seg_labels: list[tuple[str, str]] = [("", "")] * len(final_segs)
+    for role, idxs in groups:
+        if role in _FIXED_SECTION_ROLES:
+            for k in idxs:
+                is_all_tacet = final_segs[k]["is_tacet"]
+                if is_all_tacet:
+                    tacet_names = {
+                        "Intro": "前奏 (無鼓)",
+                        "Break": "過門休止 (無鼓)",
+                        "Outro": "尾奏淡出 (無鼓)",
+                    }
+                    seg_labels[k] = (role, tacet_names[role])
+                else:
+                    seg_labels[k] = (role, _ROLE_ZH[role])
+        else:
+            role_seen[role] = role_seen.get(role, 0) + 1
+            n_role = role_seen[role]
+            multi = role_totals.get(role, 0) > 1
+            if len(idxs) > 1:
+                for sub_i, k in enumerate(idxs):
+                    letter = chr(ord("A") + sub_i)
+                    suffix = f"{n_role}{letter}" if multi else letter
+                    seg_labels[k] = (f"{role} {suffix}", f"{_ROLE_ZH[role]} {suffix}")
+            else:
+                k = idxs[0]
+                if multi:
+                    seg_labels[k] = (f"{role} {n_role}", f"{_ROLE_ZH[role]} {n_role}")
+                else:
+                    seg_labels[k] = (role, _ROLE_ZH[role])
 
+    sections: list[SectionInfo] = []
     for s_idx, s in enumerate(final_segs):
         i0, i1 = s["i0"], s["i1"]
         sub_bars = bar_frames[i0 : i1 + 1]
         is_all_tacet = s["is_tacet"]
-        role = s["role"]
         dom_feel = s["feel"]
-
-        if role in _FIXED_SECTION_ROLES:
-            code = role
-            if is_all_tacet:
-                tacet_names = {
-                    "Intro": "前奏 (無鼓)",
-                    "Break": "過門休止 (無鼓)",
-                    "Outro": "尾奏淡出 (無鼓)",
-                }
-                name = tacet_names[role]
-            else:
-                name = _ROLE_ZH[role]
-        elif role_totals.get(role, 0) > 1:
-            role_seen[role] = role_seen.get(role, 0) + 1
-            n_role = role_seen[role]
-            code = f"{role} {n_role}"
-            name = f"{_ROLE_ZH[role]} {n_role}"
-        else:
-            code = role
-            name = _ROLE_ZH[role]
+        code, name = seg_labels[s_idx]
 
         if not is_all_tacet and dom_feel == "half_time":
             name = f"{name} · Half-Time"
