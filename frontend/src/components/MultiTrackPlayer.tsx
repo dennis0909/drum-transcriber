@@ -200,6 +200,8 @@ interface MetroClick {
   level: ClickLevel;
 }
 const CLICK_GRIDS: ClickGrid[] = [4, 8, 16];
+const COUNT_IN_BARS_OPTIONS = [0, 1, 2, 4] as const;
+type CountInBars = (typeof COUNT_IN_BARS_OPTIONS)[number];
 const CLICK_SOUND: Record<ClickLevel, { hz: number; gain: number; dur: number }> = {
   0: { hz: 1500, gain: 0.5, dur: 0.05 },
   1: { hz: 1000, gain: 0.32, dur: 0.045 },
@@ -292,7 +294,7 @@ export function MultiTrackPlayer({
   const [isPlaying, setIsPlaying] = useState(false);
   const [loadingCustom, setLoadingCustom] = useState(false);
   const [mixerOpen, setMixerOpen] = useState(false);
-  const [countIn, setCountIn] = useState(false);
+  const [countInBars, setCountInBars] = useState<CountInBars>(0);
   const [countingIn, setCountingIn] = useState(false);
   const [trainer, setTrainer] = useState(false);
   const [clickGrids, setClickGrids] = useState<ReadonlySet<ClickGrid>>(() => new Set<ClickGrid>([4]));
@@ -327,6 +329,9 @@ export function MultiTrackPlayer({
   const lastClickSecRef = useRef<number>(-1);
   const clickTrackRef = useRef<MetroClick[]>([]);
   const countInTimerRef = useRef<number | null>(null);
+  const countInOscsRef = useRef<OscillatorNode[]>([]);
+  const countInSessionRef = useRef<number>(0);
+  const countInActiveRef = useRef<boolean>(false);
 
   const channelsRef = useRef(channels);
   channelsRef.current = channels;
@@ -346,8 +351,11 @@ export function MultiTrackPlayer({
   songIdRef.current = songId;
   const synthRevRef = useRef(synthRev);
   synthRevRef.current = synthRev;
-  const countInRef = useRef(countIn);
-  countInRef.current = countIn;
+  const countInBarsRef = useRef(countInBars);
+  countInBarsRef.current = countInBars;
+
+  const cycleCountInBars = () =>
+    setCountInBars((prev) => COUNT_IN_BARS_OPTIONS[(COUNT_IN_BARS_OPTIONS.indexOf(prev) + 1) % COUNT_IN_BARS_OPTIONS.length]);
   const trainerRef = useRef(trainer);
   trainerRef.current = trainer;
   const onRateChangeRef = useRef(onPlaybackRateChange);
@@ -622,10 +630,25 @@ export function MultiTrackPlayer({
   }
 
   function cancelCountIn() {
+    countInSessionRef.current++;
     if (countInTimerRef.current !== null) {
       window.clearTimeout(countInTimerRef.current);
       countInTimerRef.current = null;
     }
+    for (const osc of countInOscsRef.current) {
+      try {
+        osc.stop();
+      } catch {
+        // Ignore already-stopped oscillators
+      }
+      try {
+        osc.disconnect();
+      } catch {
+        // Ignore disconnected nodes
+      }
+    }
+    countInOscsRef.current = [];
+    countInActiveRef.current = false;
     setCountingIn(false);
   }
 
@@ -633,7 +656,7 @@ export function MultiTrackPlayer({
     return () => {
       playSessionRef.current++;
       stopCustomSources();
-      if (countInTimerRef.current !== null) window.clearTimeout(countInTimerRef.current);
+      cancelCountIn();
       if (mixReloadTimerRef.current !== null) window.clearTimeout(mixReloadTimerRef.current);
       audioCtxRef.current?.close().catch(() => {});
     };
@@ -732,9 +755,9 @@ export function MultiTrackPlayer({
     }
   }, [playbackRate]);
 
-  function triggerMetronomeClick(level: ClickLevel, gainVol: number, panVal: number, when?: number) {
+  function triggerMetronomeClick(level: ClickLevel, gainVol: number, panVal: number, when?: number): OscillatorNode | null {
     const ctx = audioCtxRef.current;
-    if (!ctx || ctx.state !== "running") return;
+    if (!ctx || ctx.state !== "running") return null;
     const at = Math.max(ctx.currentTime, when ?? ctx.currentTime);
     const snd = CLICK_SOUND[level];
     const osc = ctx.createOscillator();
@@ -748,6 +771,7 @@ export function MultiTrackPlayer({
     osc.connect(g).connect(pan).connect(ctx.destination);
     osc.start(at);
     osc.stop(at + snd.dur + 0.005);
+    return osc;
   }
 
   function resetClickCursor(sec: number) {
@@ -815,26 +839,48 @@ export function MultiTrackPlayer({
   }
 
   async function startWithCountIn() {
+    cancelCountIn();
+    const bars = countInBarsRef.current;
+    if (bars <= 0) {
+      startPlaybackNow();
+      return;
+    }
+    const session = ++countInSessionRef.current;
+    countInActiveRef.current = true;
+    setCountingIn(true);
     const ctx = ensureAudioContext();
     if (ctx.state === "suspended") await ctx.resume();
+    if (countInSessionRef.current !== session) return;
+
     const startSec = getCurrentClockSec();
     const beatDur = localBeatDuration(startSec) / playbackRateRef.current;
     const beatsPerBar = Math.max(2, scoreRef.current.meta.beats_per_bar || 4);
+    const totalBeats = bars * beatsPerBar;
     const metro = channelsRef.current.find((c) => c.key === "metronome");
     const t0 = ctx.currentTime + 0.06;
-    for (let k = 0; k < beatsPerBar; k++) {
-      triggerMetronomeClick(k === 0 ? 0 : 1, Math.max(metro?.volume ?? 0.6, 0.6), metro?.pan ?? 0, t0 + k * beatDur);
+    const scheduled: OscillatorNode[] = [];
+    for (let k = 0; k < totalBeats; k++) {
+      const osc = triggerMetronomeClick(
+        k % beatsPerBar === 0 ? 0 : 1,
+        Math.max(metro?.volume ?? 0.6, 0.6),
+        metro?.pan ?? 0,
+        t0 + k * beatDur,
+      );
+      if (osc) scheduled.push(osc);
     }
-    setCountingIn(true);
+    countInOscsRef.current = scheduled;
     countInTimerRef.current = window.setTimeout(() => {
+      if (countInSessionRef.current !== session) return;
       countInTimerRef.current = null;
+      countInOscsRef.current = [];
+      countInActiveRef.current = false;
       setCountingIn(false);
       startPlaybackNow();
-    }, Math.max(0, (0.06 + beatsPerBar * beatDur) * 1000 - 15));
+    }, Math.max(0, (0.06 + totalBeats * beatDur) * 1000 - 15));
   }
 
   function startPlayback() {
-    if (countInRef.current) {
+    if (countInBarsRef.current > 0) {
       void startWithCountIn();
       return;
     }
@@ -862,7 +908,7 @@ export function MultiTrackPlayer({
   }
 
   function togglePlay() {
-    if (isPlayingRef.current || countInTimerRef.current !== null) pausePlayback();
+    if (isPlayingRef.current || countInActiveRef.current || countInTimerRef.current !== null) pausePlayback();
     else startPlayback();
   }
 
@@ -1172,6 +1218,34 @@ export function MultiTrackPlayer({
           className="w-full accent-violet-400 cursor-pointer h-1.5"
         />
       </label>
+      <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+        <div className="flex items-center justify-between text-[11px] text-slate-400">
+          <span className="flex items-center gap-1 font-semibold text-slate-300">
+            <Timer className="w-3.5 h-3.5 text-violet-300" />
+            預備拍長度
+          </span>
+          <span className="font-mono text-[10px] text-slate-400">
+            {countInBars > 0 ? `${countInBars} 小節 (${countInBars * (score.meta.beats_per_bar || 4)} 拍)` : "關閉"}
+          </span>
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {COUNT_IN_BARS_OPTIONS.map((bars) => (
+            <button
+              key={bars}
+              type="button"
+              aria-pressed={countInBars === bars}
+              onClick={() => setCountInBars(bars)}
+              className={`py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                countInBars === bars
+                  ? "bg-violet-500/20 text-violet-200 border-violet-400/60"
+                  : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+              }`}
+            >
+              {bars === 0 ? "關" : `${bars} 小節`}
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   );
 
@@ -1218,9 +1292,19 @@ export function MultiTrackPlayer({
           </div>
         )}
       </div>
-      <button type="button" onClick={() => setCountIn((v) => !v)} className={toggleClass(countIn)} title="播放前先打一小節預備拍">
+      <button
+        type="button"
+        onClick={cycleCountInBars}
+        className={toggleClass(countInBars > 0)}
+        title={
+          countInBars > 0
+            ? `播放前先打 ${countInBars} 小節預備拍（點擊切換 1 / 2 / 4 小節或關閉）`
+            : "開啟預備拍（點擊切換 1 / 2 / 4 小節）"
+        }
+      >
         <Timer className="w-3.5 h-3.5" />
         預備拍
+        {countInBars > 0 && <span className="font-mono text-[10px] text-violet-300/90">{countInBars}小節</span>}
       </button>
       <button
         type="button"
