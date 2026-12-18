@@ -261,6 +261,12 @@ function precondition(base: ScoreDocument) {
   if (!token) throw new Error("缺少譜面版本，請確認後端已更新並重新載入。");
   return { "Content-Type": "application/json", "If-Match": token };
 }
+export function activateEdition(id: string, edition: "legacy" | "enhanced", base: ScoreDocument) {
+  return scoreRequest(`/api/songs/${encodeURIComponent(id)}/editions/${edition}`, {
+    method: "POST", headers: precondition(base),
+  });
+}
+
 export function retryExport(id: string, base: ScoreDocument) {
   return scoreRequest(`/api/songs/${encodeURIComponent(id)}/reexport`, {
     method: "POST", headers: precondition(base),

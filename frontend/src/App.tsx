@@ -37,6 +37,7 @@ import {
   type ScoreLayout,
   fetchScore,
   checkSystems,
+  activateEdition,
   retryExport,
   exportFailed,
   fetchSongs,
@@ -750,6 +751,7 @@ export function App() {
 
   const openEditor = useCallback(
     (barNum: number) => {
+      if (writing.current && !pendingSave.current) return;
       setEditingBarNum(barNum);
       setFocusedBar(barNum);
       setScrollRequest((prev) => ({ bar: barNum, seq: (prev?.seq ?? 0) + 1 }));
@@ -797,6 +799,23 @@ export function App() {
     if (!score || editingBarNum === null) return;
     const next = Math.min(score.bars.length, Math.max(1, editingBarNum + delta));
     openEditor(next);
+  }
+
+  const edition = score?.meta.models_used.score_edition;
+  const [changingEdition, setChangingEdition] = useState(false);
+  async function toggleEdition() {
+    if (!score || !selectedId || dirtyRef.current || editingBarNum !== null ||
+        loadingSong || writing.current || refreshNeeded || stage) return;
+    const next = edition === "legacy" ? "enhanced" : "legacy";
+    setChangingEdition(true);
+    clearTransport();
+    setFocusedBar(null);
+    setReviewPos(0);
+    try {
+      await persistScore(() => activateEdition(selectedId, next, score), false);
+    } finally {
+      setChangingEdition(false);
+    }
   }
 
   async function handleSaveAll() {
@@ -1117,6 +1136,15 @@ export function App() {
               <div className="flex items-center gap-2 flex-wrap">
                 <button className="tool" aria-pressed={practiceOnly} onClick={()=>setPracticeOnly(v=>!v)}>{practiceOnly?"顯示工具":"專注練習"}</button>
                 <button className="tool" disabled={savingBars || switchingKit} onClick={()=>setStage(true)}>演出清單</button>
+                {!DEMO_MODE && (edition === "enhanced" || edition === "legacy") && (
+                  <button className="tool min-h-11 disabled:opacity-50" type="button"
+                    disabled={savingBars || switchingKit || loadingSong || changingEdition || refreshNeeded ||
+                      editingBarNum !== null || dirtyCount > 0 || stage}
+                    title={dirtyCount ? "先儲存編輯再切換" : "停止播放並切換鼓譜，兩版分別儲存"}
+                    onClick={() => void toggleEdition()}>
+                    {changingEdition ? "切換中…" : edition === "legacy" ? "舊譜 · 切換新版" : "新版 · 切換舊譜"}
+                  </button>
+                )}
                 {stage && <StagePanel available={songs} current={selectedId} dirty={dirtyCount>0} close={()=>setStage(false)}/>}
                 {practiceOnly && <span className="text-xs">{score.meta.title}</span>}
               </div>
@@ -1291,9 +1319,9 @@ export function App() {
           </div>
         )}
 
-        {showWorkbench && score && selectedId && !exportFailed(score) && (
+        {showWorkbench && score && selectedId && !changingEdition && !exportFailed(score) && (
           <MultiTrackPlayer
-            key={selectedId + ":" + session.current}
+            key={selectedId + ":" + session.current + ":" + edition}
             songId={selectedId}
             score={score}
             synthRev={synthRev}

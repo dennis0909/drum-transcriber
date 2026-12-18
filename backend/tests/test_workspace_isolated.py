@@ -157,3 +157,63 @@ def test_pack_download_chooses_origin_and_blocks_stale_files(library):
     assert api.get(url+"?origin=other").status_code == 422
     os.utime(trimmed, (1, 1))
     assert api.get(url+"?origin=bar").status_code == 409
+
+
+def _paired_editions(root):
+    folder = root / "alpha"
+    docs = folder / ".score-editions"
+    doc = json.loads((folder / "score.json").read_bytes())
+    for edition in ("enhanced", "legacy"):
+        (docs / edition).mkdir(parents=True)
+        output = folder if edition == "enhanced" else docs / edition
+        doc["meta"]["models_used"]["score_edition"] = edition
+        doc["bars"][0]["cue"] = edition
+        (output / "score.json").write_text(json.dumps(doc))
+        (output / "exports").mkdir()
+        for filename in ("drums.mid", "drums_synth.wav", "drum_score.pdf", "drum_score.html",
+                         "compare_mix.mp3", "backing_plus_drums.mp3"):
+            (output / "exports" / filename).write_text(edition)
+    return folder
+
+
+def test_edition_round_trip_and_preconditions(library):
+    client, root = library
+    folder = _paired_editions(root)
+    api = "/songs/alpha"
+    switch = api + "/editions/"
+    token = {"If-Match": client.get(api).headers["etag"]}
+    assert client.post(switch+"legacy").status_code == 428
+    assert client.post(switch+"legacy", headers=token).json()["bars"][0]["cue"] == "legacy"
+    assert client.post(switch+"enhanced", headers=token).status_code == 412
+    assert (folder / "exports/drums.mid").read_text() == "legacy"
+    old = client.get(api)
+    new = client.post(switch+"enhanced", headers={"If-Match":old.headers["etag"]})
+    assert new.json()["bars"][0]["cue"] == "enhanced"
+    assert (folder / "exports/drums.mid").read_text() == "enhanced"
+
+
+def test_missing_export_does_not_switch(library):
+    client, root = library
+    folder = _paired_editions(root)
+    (folder / ".score-editions/legacy/exports/drums.mid").unlink()
+    token = {"If-Match": client.get("/songs/alpha").headers["etag"]}
+    assert client.post("/songs/alpha/editions/legacy", headers=token).status_code == 409
+    assert (folder / "exports/drums.mid").read_text() == "enhanced"
+
+
+def test_edition_rollback_on_failed_score_commit(library, monkeypatch):
+    from app.api import songs
+    client, root = library
+    folder = _paired_editions(root)
+    write = songs.write_score_atomic
+
+    def fail(path, score):
+        if path == folder / "score.json":
+            raise OSError("simulated disk full")
+        write(path, score)
+    monkeypatch.setattr(songs, "write_score_atomic", fail)
+    token = {"If-Match": client.get("/songs/alpha").headers["etag"]}
+    assert client.post("/songs/alpha/editions/legacy", headers=token).status_code == 500
+    assert (folder / "exports/drums.mid").read_text() == "enhanced"
+    assert (folder / ".score-editions/legacy/exports/drums.mid").read_text() == "legacy"
+    assert not (folder / ".exports-pending").exists()

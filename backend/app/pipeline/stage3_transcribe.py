@@ -24,6 +24,7 @@ from app.models.score import (
 )
 from app.pipeline import event_trace as trace
 from app.pipeline.diagnostics import review_risks
+from app.pipeline.recovery import recover_masked_hits
 from app.pipeline.adtof_adapter import ADTOF_FPS, run_adtof_on_drums, run_adtof_on_mix
 
 logger = logging.getLogger(__name__)
@@ -3289,6 +3290,7 @@ def transcribe_drums(
     _add_hihat_foot_closes(bars, bar_is_offbeat, ev)
     if trace.experimental("D03") or trace.experimental("D04"):
         _flag_contested_hits(bars, audio, raw_toms, y_toms_f, ev, SR_ANALYSIS)
+    recover_masked_hits(bars, audio, y_kick_sub, y_kick_mid, ev, ev_mix, SR_ANALYSIS)
     trace.grid_snapshot(bars,"final")
     _enrich_sections(sections, bars)
 

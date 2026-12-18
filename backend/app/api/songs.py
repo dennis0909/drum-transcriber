@@ -203,6 +203,58 @@ def _check_version(song_id: str, score: ScoreDocument, token: str | None) -> Non
         raise HTTPException(412, "譜面版本已變更。請先保留修改，再重新載入比對。")
 
 
+@router.post("/{song_id}/editions/{edition}", response_model=ScoreDocument)
+def activate_edition(
+    song_id: str, edition: Literal["legacy", "enhanced"], response: Response,
+    if_match: str | None = Header(None),
+) -> ScoreDocument:
+    """Archive current edits and activate the other score with its own rendered files."""
+    with _locked_project(song_id) as folder:
+        current = _load_score(folder)
+        _check_version(song_id, current, if_match)
+        _require_exports(folder)
+        active = current.meta.models_used.get("score_edition")
+        if active not in ("legacy", "enhanced"):
+            raise HTTPException(409, "這首歌沒有可切換的版本。")
+        if active == edition:
+            return _tag(response, song_id, current)
+        root = folder / ".score-editions"
+        source, target = root / active, root / edition
+        live = folder / "exports"
+        archived, incoming = source / "exports", target / "exports"
+        if (any(p.is_symlink() for p in (root, source, target, live, archived,
+                                         incoming, target / "score.json"))
+                or archived.exists() or not source.is_dir() or not live.is_dir()
+                or not (target / "score.json").is_file()):
+            raise HTTPException(409, "版本目錄異常，已保留現有鼓譜。")
+        other = _load_score(target)
+        required = ("drums.mid", "drums_synth.wav", "drum_score.pdf", "drum_score.html",
+                    "compare_mix.mp3", "backing_plus_drums.mp3")
+        if (other.meta.models_used.get("score_edition") != edition
+                or current.meta.source_file != other.meta.source_file
+                or current.meta.duration_sec != other.meta.duration_sec
+                or any(not (incoming / name).is_file() or (incoming / name).is_symlink()
+                       or not (incoming / name).stat().st_size for name in required)):
+            raise HTTPException(409, "版本或匯出檔不完整，已保留現有鼓譜。")
+        write_score_atomic(source / "score.json", current)
+        pending = folder / ".exports-pending"
+        pending.touch(exist_ok=False)
+        try:
+            live.rename(archived)
+            incoming.rename(live)
+            write_score_atomic(folder / "score.json", other)
+        except Exception:
+            # If rollback itself fails, leave the marker to block stale exports.
+            if archived.exists():
+                if live.exists():
+                    live.rename(incoming)
+                archived.rename(live)
+            pending.unlink()
+            raise
+        pending.unlink()
+        return _tag(response, song_id, other)
+
+
 @router.delete("/{song_id}")
 def delete_song(song_id: str) -> dict[str, str]:
     with _locked_project(song_id, require_score=False) as project_dir:
