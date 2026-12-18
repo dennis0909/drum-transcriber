@@ -79,10 +79,14 @@ test('W04 loop schedules one downbeat and no boundary double',async t=>{
   const p=await fixture(browser,t)
   await button(p,'節拍器開/關').click()
   await bar(p).click(); await p.keyboard.press('l')
-  await p.waitForTimeout(4280)
+  // Lookahead can already include beat ten when a wall-clock timeout fires.
+  // Wait for a witness beyond two bars and count only inside the musical window.
+  const beat=60/124
+  await p.waitForFunction(period=>window.starts.some(t=>t-window.starts[0]>=8.5*period),beat,{timeout:7000})
   const times=await p.evaluate(()=>[...new Set(window.starts)])
-  assert.equal(times.length,9,JSON.stringify(times))
-  assert.ok(times.slice(1).every((v,i)=>Math.abs(v-times[i]-60/124)<0.09))
+  assert.equal(times.filter(t=>t-times[0]<8.5*beat).length,9,JSON.stringify(times))
+  assert.ok(times.slice(1).every((v,i)=>Math.abs(v-times[i]-beat)<0.09),JSON.stringify(times))
+  assert.ok(Math.abs(times[8]-times[0]-8*beat)<0.09)
 })
 test('W05 rejected play returns to paused with visible error',async t=>{
   const p=await fixture(browser,t,nullHook,390)
