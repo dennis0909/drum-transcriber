@@ -15,7 +15,7 @@ interface DrumScoreViewProps {
   isMobile?: boolean;
   scrollRequest: { bar: number; seq: number } | null;
   onSelectBar: (barNum: number, extendLoop: boolean) => void;
-  onSeek: (sec: number) => void;
+  onSeek: (sec: number, play?: boolean) => void;
   onLoopBar: (bar: BarData, slow: boolean) => void;
   onEditBar: (barNum: number) => void;
 }
@@ -73,7 +73,7 @@ interface SystemOverlayProps {
   showConfidence: boolean;
   isMobile: boolean;
   onSelectBar: (barNum: number, extendLoop: boolean) => void;
-  onSeek: (sec: number) => void;
+  onSeek: (sec: number, play?: boolean) => void;
   onLoopBar: (bar: BarData, slow: boolean) => void;
   onEditBar: (barNum: number) => void;
 }
@@ -122,7 +122,7 @@ const SystemOverlay = memo(function SystemOverlay({
               if (!e.shiftKey) onSeek(box.start_sec);
             }}
             onDoubleClick={() => {
-              if (!box.is_tacet) onEditBar(box.bar);
+              onEditBar(box.bar);
             }}
             className={`group absolute pointer-events-auto cursor-pointer rounded transition-colors ${confTint} ${dirty} ${
               isSelected
@@ -135,7 +135,7 @@ const SystemOverlay = memo(function SystemOverlay({
                 ? "ring-1 ring-amber-400/70"
                 : "hover:bg-slate-900/5"
             }`}
-            title={`Bar ${box.bar}${box.bar_end > box.bar ? `–${box.bar_end}` : ""} (${box.start_sec.toFixed(1)}s)${reason} · 點擊播放 / Shift+點擊延伸循環 / 雙擊編輯`}
+            title={`Bar ${box.bar}${box.bar_end > box.bar ? `–${box.bar_end}` : ""} (${box.start_sec.toFixed(1)}s)${reason} · 點擊定位 / Shift+點擊延伸循環 / 雙擊編輯`}
           >
             {!isMobile && (
               <div className="opacity-0 group-hover:opacity-100 transition flex items-center gap-0.5 absolute -top-2 right-1 bg-slate-900/90 text-white rounded-md px-1 py-0.5 shadow-md text-[10px]">
@@ -143,7 +143,8 @@ const SystemOverlay = memo(function SystemOverlay({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onSeek(box.start_sec);
+                    onSelectBar(box.bar, false);
+                    onSeek(box.start_sec, true);
                   }}
                   className="p-0.5 hover:text-sky-300 cursor-pointer"
                   title="從此小節播放"
@@ -163,7 +164,7 @@ const SystemOverlay = memo(function SystemOverlay({
                     <Repeat className="w-3 h-3" />
                   </button>
                 )}
-                {!box.is_tacet && (
+                {barObj && (
                   <button
                     type="button"
                     onClick={(e) => {
@@ -203,7 +204,7 @@ export function DrumScoreView({
   const [showLegend, setShowLegend] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showConfidence, setShowConfidence] = useState(false);
-  const [scoreZoomed, setScoreZoomed] = useState(true);
+  const [scoreZoomed, setScoreZoomed] = useState(false);
   const systemRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   const bars = score.bars;
@@ -231,7 +232,7 @@ export function DrumScoreView({
 
   useEffect(() => {
     if (!autoScroll || activeSystemIndex < 0) return;
-    systemRefs.current[activeSystemIndex]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    systemRefs.current[activeSystemIndex]?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [activeSystemIndex, autoScroll]);
 
   useEffect(() => {
@@ -252,7 +253,8 @@ export function DrumScoreView({
   const stripBar = stripBarNum !== null ? barMap.get(stripBarNum) ?? null : null;
 
   return (
-    <div className="space-y-3 min-w-0 w-full">
+    <div className="space-y-3 min-w-0 w-full score-area" onWheel={()=>setAutoScroll(false)} onTouchMove={()=>setAutoScroll(false)}>
+      {!autoScroll && <button className="tool sticky top-0 z-20" onClick={()=>setAutoScroll(true)}>回到播放位置</button>}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-bold text-white">鼓譜</h2>
@@ -345,7 +347,7 @@ export function DrumScoreView({
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => onSeek(stripBar.start_sec)}
+              onClick={() => onSeek(stripBar.start_sec,true)}
               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 active:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-sky-300 cursor-pointer"
             >
               <Play className="w-3 h-3" />
@@ -359,7 +361,7 @@ export function DrumScoreView({
               <Repeat className="w-3 h-3" />
               0.6x
             </button>
-            {!stripBar.is_tacet && (
+            {stripBar && (
               <button
                 type="button"
                 onClick={() => onEditBar(stripBar.bar)}

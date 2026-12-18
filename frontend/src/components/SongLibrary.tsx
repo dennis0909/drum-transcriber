@@ -480,6 +480,16 @@ export function SongLibrary({
             return (
               <div
                 key={song.id}
+                tabIndex={0}
+                role="group"
+                aria-label={song.title}
+                onKeyDown={e=>{
+                  if (e.currentTarget!==e.target || e.nativeEvent.isComposing) return;
+                  if (e.key==="Enter" || e.key===" ") {
+                    e.preventDefault(); e.stopPropagation();
+                    if(!reorderMode){onSelect(song.id);onClose?.()}
+                  }
+                }}
                 draggable={!isMobile}
                 onDragStart={(e) => {
                   setDragSongId(song.id);

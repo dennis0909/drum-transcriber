@@ -23,3 +23,15 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #475569;
 }
+
+.tool { border: 1px solid #40526a; background: #192941; color: #e4f3ff; font-size: 12px; font-weight: 600; border-radius: 9px; padding: 7px 11px; cursor: pointer; }
+.tool:hover,.tool[aria-pressed=true] { background:#154761; border-color:#45c4e8; }
+.tool:disabled { opacity:.48; cursor:default }
+:focus-visible { outline: 3px solid #38bdf8; outline-offset: 3px }
+.practice-only .score-area > :first-child:not(button), .practice-only .practice-extras {display:none}
+@media (pointer: coarse), (max-width: 1023px) {
+  .tool, .score-area button { min-height:44px; }
+  button[data-play] { min-width:56px; min-height:56px }
+  button[aria-label="停止並回到起點"] { min-width:44px; min-height:44px }
+  .score-area > div.overflow-x-auto {padding:6px;}
+}

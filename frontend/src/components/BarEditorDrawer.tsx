@@ -1,9 +1,13 @@
+import { Audition } from "./Audition";
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ClipboardPaste, Copy, Loader2, Repeat, RotateCcw, Save, X } from "lucide-react";
 import { VOICE_CODES, VOICE_LABELS, type BarData, type HitEvent, type TupletGroup, type VoiceCode } from "../types/score";
 
 interface BarEditorDrawerProps {
   bar: BarData | null;
+  saved: BarData;
+  songId: string;
+  kit: string;
   beatsPerBar: number;
   dirtyCount: number;
   saving: boolean;
@@ -77,7 +81,7 @@ function convertBeat(bar: BarData, beat: number, division: Division): BarData {
 }
 
 export function BarEditorDrawer({
-  bar,
+  bar, saved, songId, kit,
   beatsPerBar,
   dirtyCount,
   saving,
@@ -101,7 +105,7 @@ export function BarEditorDrawer({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!bar) return;
+      if (!bar || e.isComposing || e.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
       const tag = (document.activeElement?.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
@@ -149,6 +153,8 @@ export function BarEditorDrawer({
     tg.hits[slotIdx] = cur.some((e) => e.v === voice)
       ? cur.filter((e) => e.v !== voice)
       : [...cur, { v: voice, vel: DEFAULT_VEL[voice] ?? 95, confidence: 1.0 }];
+    next.is_tacet = false;
+    if (next.feel === "tacet") next.feel = "standard";
     commit(next);
   }
 
@@ -176,8 +182,26 @@ export function BarEditorDrawer({
   const toolButton =
     "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer";
 
+  function convert(beat:number, d: Division){
+    const next = convertBeat(draft, beat, d);
+    const count = (b:BarData)=>b.grid_16.flat().length+b.tuplets.reduce((n,g)=>n+g.hits.flat().length,0);
+    const lost=count(draft)-count(next);
+    if(lost>0 && !window.confirm(`第 ${beat+1} 拍將合併 ${lost} 個同聲部鼓點。轉換後可復原，繼續嗎？`)) return;
+    commit(next);
+  }
+  function gridKeys(e:React.KeyboardEvent<HTMLTableSectionElement>){
+    const btn = e.target as HTMLButtonElement;
+    const cell=btn.closest("td");
+    const row=cell?.parentElement as HTMLTableRowElement | null;
+    if(!cell || !row || !e.key.startsWith("Arrow") || e.nativeEvent.isComposing) return;
+    e.preventDefault(); e.stopPropagation();
+    const target=e.currentTarget.rows[row.sectionRowIndex+Number(e.key==="ArrowDown")-Number(e.key==="ArrowUp")]
+      ?.cells[cell.cellIndex+Number(e.key==="ArrowRight")-Number(e.key==="ArrowLeft")]?.querySelector("button");
+    if(target){btn.tabIndex=-1;target.tabIndex=0;target.focus()}
+  }
+
   const panel = (
-    <div className={`flex flex-col bg-[#0d1526] ${isMobile ? "h-[100dvh] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]" : "h-full"}`}>
+    <div className={`flex flex-col overflow-auto bg-[#0d1526] ${isMobile ? "h-[100dvh] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]" : "h-full"}`}>
       <div className="px-3.5 py-2.5 sm:px-5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <button type="button" onClick={() => onNavigate(-1)} className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 cursor-pointer" title="上一小節">
@@ -233,7 +257,8 @@ export function BarEditorDrawer({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3">
+      <Audition key={draft.bar} draft={draft} saved={saved} songId={songId} kit={kit} />
+      <div className="flex-1 min-h-36 overflow-y-auto p-3.5 sm:p-4 space-y-3">
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label className="block text-[11px] text-slate-400 mb-1">節奏感受</label>
@@ -287,7 +312,7 @@ export function BarEditorDrawer({
                   <button
                     key={d}
                     type="button"
-                    onClick={() => d !== cur && commit(convertBeat(draft, beat, d))}
+                    onClick={() => d !== cur && convert(beat, d)}
                     className={`px-1.5 py-1 cursor-pointer ${d === cur ? "bg-amber-400 text-slate-950 font-bold" : "bg-slate-950 text-slate-300 hover:bg-slate-800"}`}
                   >
                     {DIVISION_LABEL[d]}
@@ -319,7 +344,7 @@ export function BarEditorDrawer({
                 })}
               </tr>
             </thead>
-            <tbody>
+            <tbody onKeyDown={gridKeys}>
               {VOICE_CODES.map((voice) => {
                 const info = VOICE_LABELS[voice];
                 return (
@@ -337,7 +362,10 @@ export function BarEditorDrawer({
                             <td key={`${beat}-${k}`} className={`p-0.5 text-center bg-amber-950/20 ${k === 0 ? "border-l border-slate-800/90" : ""}`}>
                               <button
                                 type="button"
-                                onClick={() => toggleTupletVoice(beat, k, voice)}
+                                aria-label={`${info.name} 第 ${beat+1} 拍 第 ${k+1}/${tg.division} 格`}
+                              aria-pressed={active}
+                              tabIndex={voice===VOICE_CODES[0] && beat===0 && k===0 ? 0 : -1}
+                              onClick={() => toggleTupletVoice(beat, k, voice)}
                                 className={`rounded transition cursor-pointer ${cellSize} ${active ? "bg-amber-400" : "bg-slate-900 hover:bg-slate-800"}`}
                               />
                             </td>
@@ -351,6 +379,9 @@ export function BarEditorDrawer({
                           <td key={`${beat}-${k}`} className={`p-0.5 text-center ${k === 0 ? "border-l border-slate-800/90" : ""}`}>
                             <button
                               type="button"
+                              aria-label={`${info.name} 第 ${beat+1} 拍 第 ${k+1}/${4} 格`}
+                              aria-pressed={active}
+                              tabIndex={voice===VOICE_CODES[0] && beat===0 && k===0 ? 0 : -1}
                               onClick={() => toggleGridVoice(slot, voice)}
                               className={`rounded transition cursor-pointer ${cellSize} ${active ? activeTone(voice) : "bg-slate-900 hover:bg-slate-800"}`}
                             />

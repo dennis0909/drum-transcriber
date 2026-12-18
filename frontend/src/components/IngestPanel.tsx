@@ -112,13 +112,14 @@ export function IngestPanel({ onSongDone, onOpenSong }: IngestPanelProps) {
         createdAt: Date.now(),
         jobIds: res.accepted.map((j) => j.job_id),
         rejected: res.rejected,
-        autoOpen: total === 1 && res.accepted.length === 1,
+        autoOpen: false,
       };
       setBatches((prev) => [batch, ...prev].slice(0, 8));
-      setFiles([]);
-      setUrlText("");
-      setUrlTitles({});
-      setNotice(null);
+      const rejected = new Set(res.rejected.map(item=>item.name));
+      const submitted = new Set(files.map(f=>f.id));
+      setFiles(prev=>prev.filter(f=>!submitted.has(f.id) || rejected.has(f.file.name)));
+      setUrlText(prev=>prev.split("\n").filter(line=>!urlItems.includes(line.trim()) || rejected.has(line.trim())).join("\n"));
+      setNotice(rejected.size ? "未受理的項目仍留在表單，請確認原因後再送出。" : null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "送出失敗");
     } finally {
@@ -126,9 +127,9 @@ export function IngestPanel({ onSongDone, onOpenSong }: IngestPanelProps) {
     }
   }
 
-  function handleJobDone(job: JobState, batch: StoredBatch) {
+  function handleJobDone(job: JobState) {
     onSongDone(job);
-    if (batch.autoOpen) window.setTimeout(() => onOpenSong(job.project_id), 500);
+
   }
 
   return (
@@ -138,7 +139,7 @@ export function IngestPanel({ onSongDone, onOpenSong }: IngestPanelProps) {
           <Sparkles className="w-3.5 h-3.5" />
           Demucs + DrumSep + ADTOF + BeatThis AI 分析
         </div>
-        <h1 className="text-xl sm:text-2xl font-bold text-white">新增歌曲 — 一次加入多首，依序分析並產出鼓譜</h1>
+        <h2 className="text-xl sm:text-2xl font-bold text-white">新增歌曲 — 一次加入多首，依序分析並產出鼓譜</h2>
         <p className="text-sm text-slate-400 mt-1">
           可同時拖曳多個音檔、貼上多個公開音樂／影片連結（每行一個）。每首都會依序排隊分析（同一時間只跑一首），重新啟動服務後排程仍會保留。
         </p>

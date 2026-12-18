@@ -70,7 +70,7 @@ export function BatchQueue({ batches, onDismiss, onOpenSong, onJobDone }: BatchQ
       const next = { ...prev };
       for (const j of incoming) {
         const old = prev[j.job_id];
-        if (old && j.updated_at < old.updated_at) continue;
+        if (old && (j.updated_at < old.updated_at || (isTerminal(old.status) && !isTerminal(j.status)))) continue;
         next[j.job_id] = { ...j, queue_position: j.status === "queued" ? j.queue_position ?? old?.queue_position ?? null : null };
       }
       return next;
@@ -166,9 +166,9 @@ export function BatchQueue({ batches, onDismiss, onOpenSong, onJobDone }: BatchQ
     for (const job of Object.values(jobs)) {
       const prev = seenStatus.current.get(job.job_id);
       seenStatus.current.set(job.job_id, job.status);
-      if (prev !== undefined && prev !== "done" && job.status === "done") {
+      if (prev !== "done" && job.status === "done") {
         const batch = batchesRef.current.find((b) => b.jobIds.includes(job.job_id));
-        if (batch) onJobDoneRef.current(job, batch);
+        if (batch && (prev !== undefined || Date.now()-batch.createdAt < 60000)) onJobDoneRef.current(job, batch);
       }
     }
   }, [jobs]);

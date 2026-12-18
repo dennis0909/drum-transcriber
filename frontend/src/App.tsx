@@ -1,3 +1,4 @@
+import { decision, needsCheck, reviewId } from "./components/review";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
@@ -345,7 +346,8 @@ export function App() {
   const [systemsPayload, setSystemsPayload] = useState<RenderSystemsPayload | null>(null);
   const [scoreLayout, setScoreLayout] = useState<ScoreLayout>(() => {
     const v = localStorage.getItem("scoreLayout");
-    return v === "two" || v === "bar" || v === "half" ? v : "bars";
+    if (v==="bars" || v==="two" || v==="bar" || v==="half") return v;
+    return window.innerWidth < 620 ? "bar" : isMobileUI ? "two" : "bars";
   });
   const scoreLayoutRef = useRef(scoreLayout);
   scoreLayoutRef.current = scoreLayout;
@@ -361,6 +363,8 @@ export function App() {
   const [playRequestSeq, setPlayRequestSeq] = useState(0);
   const [focusedBar, setFocusedBar] = useState<number | null>(null);
   const [scrollRequest, setScrollRequest] = useState<{ bar: number; seq: number } | null>(null);
+  const [practiceOnly,setPracticeOnly]=useState(false);
+  const [reviewChange,redrawReview]=useState(0);
   const [reviewPos, setReviewPos] = useState(0);
 
   const [editingBarNum, setEditingBarNum] = useState<number | null>(null);
@@ -512,6 +516,7 @@ export function App() {
 
   async function handleSelectSong(id: string) {
     if (writing.current) return;
+    setPracticeOnly(false);
     if (id === selectedId) {
       if (loadingSong) {
         ++session.current;
@@ -559,11 +564,23 @@ export function App() {
     }
   }
 
+  const orderTail=useRef(Promise.resolve());
+  const revisions=useRef(new Map<string,number>());
+  function serializeOrder<T>(write:()=>Promise<T>){
+    const result=orderTail.current.then(write);
+    orderTail.current=result.then(()=>{},()=>{});
+    return result;
+  }
+  function newRevision(key:string){
+    const v=(revisions.current.get(key)??0)+1;
+    revisions.current.set(key,v);
+    return ()=>revisions.current.get(key)===v;
+  }
   async function handleRenamePlaylist(playlistId: string, name: string) {
     const prevPlaylists = playlists;
     setPlaylists((prev) => prev.map((pl) => (pl.id === playlistId ? { ...pl, name } : pl)));
     try {
-      const updated = await updatePlaylist(playlistId, { name });
+      const updated = await serializeOrder(()=>updatePlaylist(playlistId, { name }));
       setPlaylists((prev) => prev.map((pl) => (pl.id === playlistId ? updated : pl)));
       notify(`已更名為「${updated.name}」`);
     } catch (err) {
@@ -575,7 +592,7 @@ export function App() {
   async function handleDeletePlaylist(playlistId: string, name: string) {
     if (!window.confirm(`確定要刪除播放清單「${name}」嗎？（不會刪除任何歌曲檔案）`)) return;
     try {
-      await deletePlaylist(playlistId);
+      await serializeOrder(()=>deletePlaylist(playlistId));
       setPlaylists((prev) => prev.filter((pl) => pl.id !== playlistId));
       if (activePlaylistId === playlistId) setActivePlaylistId(null);
       notify(`已刪除播放清單「${name}」`);
@@ -585,14 +602,15 @@ export function App() {
   }
 
   async function handleUpdatePlaylistSongs(playlistId: string, songIds: string[]) {
-    const prevPlaylists = playlists;
-    setPlaylists((prev) => prev.map((pl) => (pl.id === playlistId ? { ...pl, song_ids: songIds } : pl)));
+    const latest = newRevision("list/"+playlistId);
+    setPlaylists(prev=>prev.map(pl=>pl.id===playlistId?{...pl,song_ids:songIds}:pl));
     try {
-      const updated = await updatePlaylist(playlistId, { song_ids: songIds });
-      setPlaylists((prev) => prev.map((pl) => (pl.id === playlistId ? updated : pl)));
-    } catch (err) {
-      setPlaylists(prevPlaylists);
-      notify(errMsg(err, "更新播放清單失敗"), "err");
+      const updated=await serializeOrder(()=>updatePlaylist(playlistId,{song_ids:songIds}));
+      if(latest()) setPlaylists(prev=>prev.map(pl=>pl.id===playlistId?updated:pl));
+    } catch(err) {
+      const lib=await fetchLibrary().catch(()=>null);
+      if(latest() && lib) setPlaylists(prev=>prev.map(pl=>pl.id===playlistId?lib.playlists.find(x=>x.id===pl.id)??pl:pl));
+      notify(errMsg(err,"清單未同步，請重新載入確認"),"err");
     }
   }
 
@@ -601,7 +619,7 @@ export function App() {
       await handleUpdatePlaylistSongs(activePlaylistId, orderedSongIds);
       return;
     }
-    const prevSongs = songs;
+    const latest = newRevision("library");
     const byId = new Map(songs.map((s) => [s.id, s]));
     const seen = new Set<string>();
     const nextSongs: SongSummary[] = [];
@@ -617,9 +635,10 @@ export function App() {
     }
     setSongs(nextSongs);
     try {
-      await saveSongOrder(orderedSongIds);
+      await serializeOrder(()=>saveSongOrder(orderedSongIds));
     } catch (err) {
-      setSongs(prevSongs);
+      const list=await fetchSongs().catch(()=>null);
+      if(latest() && list) setSongs(list);
       notify(errMsg(err, "儲存曲目順序失敗"), "err");
     }
   }
@@ -642,7 +661,21 @@ export function App() {
   );
 
   const barsByNum = useMemo(() => new Map((score?.bars ?? []).map((b) => [b.bar, b])), [score]);
-  const reviewBars = useMemo(() => (score?.bars ?? []).filter((b) => b.needs_review), [score]);
+  const reviewBars = useMemo(() => (score?.bars ?? []).filter(b=>needsCheck(b) && !decision(selectedId??"",b)),[score,selectedId,reviewChange]);
+  const inspecting=barsByNum.get(focusedBar??-1);
+  function decide(b:BarData, value:string){
+    if(!selectedId) return;
+    try{
+      const key=reviewId(selectedId,b);
+      if(value) localStorage.setItem(key,value); else localStorage.removeItem(key);
+      redrawReview(i=>i+1);
+      setReviewPos(0);
+      if(value && reviewBars.length>1){
+        const next=reviewBars.find(x=>x.bar>b.bar) ?? reviewBars.find(x=>x.bar!==b.bar);
+        if(next) goToBar(next.bar);
+      }
+    }catch { notify("此瀏覽器無法保存覆核狀態。","err") }
+  }
 
   const loopBetween = useCallback(
     (a: number, b: number): LoopRange | null => {
@@ -911,7 +944,8 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!score || showIngest || loadingSong) return;
+      if (!score || showIngest || loadingSong || e.isComposing || e.defaultPrevented ||
+          document.querySelector('[aria-modal="true"]') || (e.target as HTMLElement)?.isContentEditable) return;
       const tag = (document.activeElement?.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
@@ -933,7 +967,7 @@ export function App() {
         if (bar) handleLoopBar(bar, false);
       } else if (key === "e") {
         const n = currentBarNum();
-        if (n !== null && !barsByNum.get(n)?.is_tacet) openEditor(n);
+        if (n !== null) openEditor(n);
       } else if (e.key === "Escape") {
         if (editingBarNum !== null) setEditingBarNum(null);
         else if (loopRange || loopPendingStart !== null) clearLoop();
@@ -951,9 +985,10 @@ export function App() {
   const queueIndex = selectedId ? activeQueueIds.indexOf(selectedId) : -1;
   const showWorkbench = !showIngest && !!selectedId && !!score && !loadingSong;
 
-  const editorPanel = editingBar && score && (
+  const editorPanel = editingBar && score && selectedId && (
     <BarEditorDrawer
       bar={editingBar}
+      saved={barsByNum.get(editingBar.bar)!} songId={selectedId} kit={score.meta.drum_kit || "black_pearl"}
       beatsPerBar={score.meta.beats_per_bar ?? 4}
       dirtyCount={dirtyCount}
       saving={savingBars || switchingKit}
@@ -1049,7 +1084,7 @@ export function App() {
         )}
 
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
-          {!DEMO_MODE && (showIngest || !selectedId) ? (
+          {!DEMO_MODE && <div hidden={!showIngest && !!selectedId} >
             <IngestPanel
               onSongDone={(job) => {
                 notify(`《${job.title}》鼓譜分析完成！`);
@@ -1059,13 +1094,19 @@ export function App() {
                 void refreshLibrary(projectId);
               }}
             />
-          ) : !showWorkbench || !score ? (
+          </div>}
+          {!DEMO_MODE && (showIngest || !selectedId) ? null : !showWorkbench || !score ? (
             <div className="h-full flex items-center justify-center text-sm text-slate-400 gap-2">
               <Disc3 className="w-5 h-5 animate-spin text-sky-400" />
               正在載入鼓譜與多軌音訊...
             </div>
           ) : (
-            <div className={isMobileUI ? "w-full px-3 pt-3 pb-28 space-y-3" : "max-w-7xl mx-auto px-5 py-4 space-y-3"}>
+            <div className={(practiceOnly?"practice-only ":"")+(isMobileUI ? "w-full px-3 pt-3 pb-40 space-y-3" : "max-w-7xl mx-auto px-5 py-4 space-y-3")}>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button className="tool" aria-pressed={practiceOnly} onClick={()=>setPracticeOnly(v=>!v)}>{practiceOnly?"顯示工具":"專注練習"}</button>
+                {practiceOnly && <span className="text-xs">{score.meta.title}</span>}
+              </div>
+              <div className="practice-extras space-y-3">
               <header className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0 flex flex-wrap items-center gap-2">
                   {!isMobileUI && <h1 className="text-lg font-bold text-white truncate max-w-full">{score.meta.title}</h1>}
@@ -1155,7 +1196,7 @@ export function App() {
                   ) : (
                     <button
                       type="button"
-                      onClick={() => window.print()}
+                      onClick={() => { if(window.confirm("Demo 列印使用初始譜面，不含格子修改。繼續？")) window.print() }}
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold shadow-lg shadow-sky-500/20 transition cursor-pointer"
                     >
                       <Printer className="w-4 h-4" />
@@ -1180,9 +1221,26 @@ export function App() {
                   onPrev: () => stepReview(-1),
                   onNext: () => stepReview(1),
                 }}
-                onSeek={seekTo}
+                onSeek={sec=>{
+                  const i=findBarIndexAt(score.bars,sec);
+                  setFocusedBar(score.bars[i]?.bar ?? null);
+                  seekTo(sec);
+                }}
               />
 
+              {inspecting && needsCheck(inspecting) && <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-800 bg-amber-950/30 px-3 py-2 text-xs text-amber-100">
+                <strong>第 {inspecting.bar} 節</strong>
+                {inspecting.review_reason || "非休止空節，請確認是否停拍"}
+                {decision(selectedId, inspecting) ? <>
+                  <span>本機已{decision(selectedId,inspecting)}</span><button className="tool" onClick={()=>decide(inspecting,"")}>重新覆核</button>
+                </> : <>
+                  <button className="tool" onClick={()=>openEditor(inspecting.bar)}>原鼓對照與修譜</button>
+                  {["採納","忽略"].map(v=><button className="tool" key={v} disabled={!!drafts[inspecting.bar]} onClick={()=>decide(inspecting,v)}>{v}</button>)}
+                  <button className="tool" onClick={()=>stepReview(1)}>下一處</button>
+                </>}
+              </div>}
+              </div>
+              {DEMO_MODE && <p className="text-amber-300 text-xs">Demo 修改可在編輯格與合成預聽確認，向量譜和列印仍為初始版本。</p>}
               <DrumScoreView
                 score={score}
                 systemsPayload={systemsPayload}
@@ -1194,7 +1252,11 @@ export function App() {
                 isMobile={isMobileUI}
                 scrollRequest={scrollRequest}
                 onSelectBar={handleSelectBar}
-                onSeek={seekTo}
+                onSeek={(sec,play)=>{
+                  if(loopRange && (sec<loopRange.startSec || sec>=loopRange.endSec)) clearLoop();
+                  seekTo(sec);
+                  if(play) setPlayRequestSeq(n=>n+1);
+                }}
                 onLoopBar={handleLoopBar}
                 onEditBar={openEditor}
               />

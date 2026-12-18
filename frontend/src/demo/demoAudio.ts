@@ -519,3 +519,19 @@ export function getDemoCustomMixUrl(songId: string, entries: MixEntry[], _rev = 
   latestCustomBlobBySong.set(songId, url);
   return url;
 }
+
+/** Quick mono editor audition. Does not change the cached full-song mix. */
+export function auditionBuffer(ctx: AudioContext, bar: BarData, kit: string) {
+  const buf = ctx.createBuffer(1, Math.max(1, Math.round((bar.end_sec-bar.start_sec)*SR)), SR);
+  const samples = buf.getChannelData(0);
+  const random = makeRng(513);
+  const flavor = KIT_FLAVORS[kit] ?? KIT_FLAVORS.black_pearl;
+  if (!bar.is_tacet) bar.beat_times.forEach((start, beat) => {
+    const end = bar.beat_times[beat+1] ?? bar.end_sec;
+    const slots = bar.tuplets.find(t => t.beat === beat)?.hits ?? bar.grid_16.slice(beat*4, beat*4+4);
+    slots.forEach((slot, i) => slot.forEach(hit =>
+      synthDrumVoice(samples, start - bar.start_sec + (end-start)*i/slots.length, hit.v, hit.vel, flavor, random)));
+  });
+  for (let i=0;i<samples.length;i++) samples[i] = Math.tanh(samples[i])*.55;
+  return buf;
+}
