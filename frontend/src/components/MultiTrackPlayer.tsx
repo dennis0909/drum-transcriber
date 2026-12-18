@@ -398,13 +398,13 @@ function BeatIndicator({
       if (lit) {
         cls =
           beatNum === 1
-            ? "bg-rose-500 border-rose-200 shadow-[0_0_18px_rgba(244,63,94,0.95)] scale-115"
-            : "bg-emerald-400 border-emerald-200 shadow-[0_0_16px_rgba(52,211,153,0.95)] scale-110";
+            ? "bg-rose-500 border-rose-200 shadow-[0_0_20px_rgba(244,63,94,0.95)] scale-[1.03]"
+            : "bg-emerald-400 border-emerald-200 shadow-[0_0_18px_rgba(52,211,153,0.95)] scale-[1.03]";
       }
       return (
         <span
           key={beatNum}
-          className={`inline-block rounded-full border-2 transition-all duration-75 ${compact ? "w-5 h-5" : "w-6 h-6"} ${cls}`}
+          className={`flex-1 rounded-lg border-2 transition-all duration-75 ${compact ? "h-6" : "h-8"} ${cls}`}
         />
       );
     }
@@ -412,18 +412,18 @@ function BeatIndicator({
     let cls = "bg-slate-900/90 text-slate-500 border-slate-700/80";
     if (lit) {
       if (beatNum === 1) {
-        cls = "bg-amber-400 text-slate-950 border-amber-200 shadow-[0_0_16px_rgba(251,191,36,0.95)] scale-110";
+        cls = "bg-amber-400 text-slate-950 border-amber-200 shadow-[0_0_20px_rgba(251,191,36,0.95)] scale-[1.03]";
       } else if (countInLed) {
-        cls = "bg-violet-400 text-slate-950 border-violet-200 shadow-[0_0_16px_rgba(167,139,250,0.95)] scale-105";
+        cls = "bg-violet-400 text-slate-950 border-violet-200 shadow-[0_0_18px_rgba(167,139,250,0.95)] scale-[1.03]";
       } else {
-        cls = "bg-sky-400 text-slate-950 border-sky-200 shadow-[0_0_16px_rgba(56,189,248,0.95)] scale-105";
+        cls = "bg-sky-400 text-slate-950 border-sky-200 shadow-[0_0_18px_rgba(56,189,248,0.95)] scale-[1.03]";
       }
     }
     return (
       <span
         key={beatNum}
-        className={`inline-flex items-center justify-center rounded-full border-2 font-mono font-bold transition-transform duration-75 ${
-          compact ? "w-6 h-6 text-xs" : "w-7 h-7 text-sm"
+        className={`flex-1 inline-flex items-center justify-center rounded-lg border-2 font-mono font-extrabold transition-all duration-75 ${
+          compact ? "h-6 text-sm" : "h-8 text-base"
         } ${cls}`}
       >
         {beatNum}
@@ -431,18 +431,18 @@ function BeatIndicator({
     );
   });
 
-  const lampsGap = compact ? "gap-1.5" : "gap-2";
+  const lampsGap = compact ? "gap-1.5" : "gap-2.5";
 
   return (
     <div
-      className={`inline-flex items-center ${lampsGap} rounded-lg bg-slate-950 border transition ${
+      className={`flex w-full items-center ${lampsGap} rounded-xl bg-slate-950 border transition ${
         metronomeOn ? "border-violet-500/45" : "border-slate-800"
-      } ${compact ? "px-2 py-1" : "px-2.5 py-1.5"}`}
+      } ${compact ? "px-2 py-1" : "px-3 py-1.5"}`}
       aria-label="節拍燈號"
     >
       {countInLed && (
         <span
-          className={`font-mono font-bold rounded bg-violet-500/20 text-violet-200 border border-violet-400/50 mr-0.5 whitespace-nowrap ${
+          className={`shrink-0 font-mono font-bold rounded bg-violet-500/20 text-violet-200 border border-violet-400/50 mr-0.5 whitespace-nowrap ${
             compact ? "px-1.5 py-0.5 text-[10px]" : "px-1.5 py-0.5 text-[11px]"
           }`}
         >
@@ -455,18 +455,18 @@ function BeatIndicator({
           onClick={onCycleLedStyle}
           title="點擊切換 1234 / 紅綠綠綠"
           aria-label="切換節拍燈號樣式"
-          className={`flex items-center ${lampsGap} cursor-pointer`}
+          className={`flex-1 flex items-center ${lampsGap} min-w-0 cursor-pointer`}
         >
           {lamps}
         </button>
       ) : (
-        <div className={`flex items-center ${lampsGap}`}>{lamps}</div>
+        <div className={`flex-1 flex items-center ${lampsGap} min-w-0`}>{lamps}</div>
       )}
       {onToggleMetronome && (
         <button
           type="button"
           onClick={onToggleMetronome}
-          className={`ml-0.5 w-2.5 h-2.5 rounded-full transition cursor-pointer ${
+          className={`shrink-0 ml-0.5 w-2.5 h-2.5 rounded-full transition cursor-pointer ${
             metronomeOn ? "bg-violet-400 shadow-[0_0_6px_rgba(167,139,250,0.9)]" : "bg-slate-700 hover:bg-slate-500"
           }`}
           title={metronomeOn ? "點擊關閉 Click 聲音" : "點擊開啟 Click 聲音"}
@@ -2574,16 +2574,18 @@ export function MultiTrackPlayer({
         <div className="fixed bottom-0 inset-x-0 z-40 bg-[#0d1526]/95 backdrop-blur-lg border-t border-slate-700/80 px-2.5 pt-1.5 pb-[max(0.6rem,env(safe-area-inset-bottom))] shadow-[0_-8px_30px_rgba(0,0,0,0.65)]">
           <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-slate-800/80">
             {ledVisible ? (
-              <BeatIndicator
-                score={score}
-                isPlaying={isPlaying}
-                countInLed={countInLed}
-                compact
-                metronomeOn={metronomeOn}
-                ledStyle={ledStyle}
-                onCycleLedStyle={toggleLedStyle}
-                onToggleMetronome={() => updateChannel("metronome", { muted: metronomeOn })}
-              />
+              <div className="flex-1 min-w-[52%]">
+                <BeatIndicator
+                  score={score}
+                  isPlaying={isPlaying}
+                  countInLed={countInLed}
+                  compact
+                  metronomeOn={metronomeOn}
+                  ledStyle={ledStyle}
+                  onCycleLedStyle={toggleLedStyle}
+                  onToggleMetronome={() => updateChannel("metronome", { muted: metronomeOn })}
+                />
+              </div>
             ) : (
               <button
                 type="button"
@@ -2688,71 +2690,77 @@ export function MultiTrackPlayer({
   return (
     <>
       {singleAudioEl}
-      <div className="border-t border-slate-800 bg-[#0d1526]/95 backdrop-blur px-4 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={togglePlay}
-            className="w-10 h-10 rounded-full bg-sky-500 hover:bg-sky-400 text-slate-950 flex items-center justify-center shadow-lg shadow-sky-500/25 transition cursor-pointer"
-            title="播放 / 暫停 (Space)"
-          >
-            {playIcon}
-          </button>
-          <button
-            type="button"
-            onClick={stopPlayback}
-            className="w-9 h-9 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center border border-slate-700 transition cursor-pointer"
-            title="停止並回到起點"
-          >
-            <Square className="w-4 h-4" />
-          </button>
-          <TransportReadout score={score} compact={false} busy={busy} />
-          {ledVisible && (
-            <BeatIndicator
-              score={score}
-              isPlaying={isPlaying}
-              countInLed={countInLed}
-              metronomeOn={metronomeOn}
-              ledStyle={ledStyle}
-              onCycleLedStyle={toggleLedStyle}
-              onToggleMetronome={() => updateChannel("metronome", { muted: metronomeOn })}
-            />
-          )}
-        </div>
-
-        {speedControl}
-
-        {abControls}
-
-        {practiceToggles}
-
-        <div className="flex items-center gap-1 ml-auto">
-          <div className="flex items-center rounded-lg border border-slate-700 overflow-hidden" title="試聽預設（A/B 對照）">
-            {PRESET_ORDER.map((presetKey) => (
-              <button
-                key={presetKey}
-                type="button"
-                onClick={() => applyPreset(presetKey)}
-                title={PRESET_SPECS[presetKey].label}
-                className={`px-2 py-1.5 text-[11px] font-semibold transition cursor-pointer ${
-                  playMode === presetKey ? "bg-sky-500 text-slate-950" : "bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800"
-                }`}
-              >
-                {PRESET_SPECS[presetKey].short}
-              </button>
-            ))}
+      <div className="border-t border-slate-800 bg-[#0d1526]/95 backdrop-blur">
+        {ledVisible && (
+          <div className="px-4 pt-2 pb-1.5 border-b border-slate-800/70 flex items-center justify-center">
+            <div className="w-1/2 min-w-[320px] max-w-[760px]">
+              <BeatIndicator
+                score={score}
+                isPlaying={isPlaying}
+                countInLed={countInLed}
+                metronomeOn={metronomeOn}
+                ledStyle={ledStyle}
+                onCycleLedStyle={toggleLedStyle}
+                onToggleMetronome={() => updateChannel("metronome", { muted: metronomeOn })}
+              />
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setMixerOpen(true)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-              playMode === "custom" ? "bg-amber-500/15 text-amber-200 border-amber-500/40" : "bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700"
-            }`}
-            title="多軌混音、鼓組音色"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            混音
-          </button>
+        )}
+        <div className="px-4 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={togglePlay}
+              className="w-10 h-10 rounded-full bg-sky-500 hover:bg-sky-400 text-slate-950 flex items-center justify-center shadow-lg shadow-sky-500/25 transition cursor-pointer"
+              title="播放 / 暫停 (Space)"
+            >
+              {playIcon}
+            </button>
+            <button
+              type="button"
+              onClick={stopPlayback}
+              className="w-9 h-9 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center border border-slate-700 transition cursor-pointer"
+              title="停止並回到起點"
+            >
+              <Square className="w-4 h-4" />
+            </button>
+            <TransportReadout score={score} compact={false} busy={busy} />
+          </div>
+
+          {speedControl}
+
+          {abControls}
+
+          {practiceToggles}
+
+          <div className="flex items-center gap-1 ml-auto">
+            <div className="flex items-center rounded-lg border border-slate-700 overflow-hidden" title="試聽預設（A/B 對照）">
+              {PRESET_ORDER.map((presetKey) => (
+                <button
+                  key={presetKey}
+                  type="button"
+                  onClick={() => applyPreset(presetKey)}
+                  title={PRESET_SPECS[presetKey].label}
+                  className={`px-2 py-1.5 text-[11px] font-semibold transition cursor-pointer ${
+                    playMode === presetKey ? "bg-sky-500 text-slate-950" : "bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800"
+                  }`}
+                >
+                  {PRESET_SPECS[presetKey].short}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setMixerOpen(true)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                playMode === "custom" ? "bg-amber-500/15 text-amber-200 border-amber-500/40" : "bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700"
+              }`}
+              title="多軌混音、鼓組音色"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              混音
+            </button>
+          </div>
         </div>
       </div>
       {mixerPanel}
