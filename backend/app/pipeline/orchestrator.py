@@ -164,6 +164,11 @@ def run_full_pipeline(
     score_path = project_dir / "score.json"
     write_score_atomic(score_path, score)
 
+    # Preserve a new recognition independently of subsequent user corrections.
+    history = project_dir / ".score-history"
+    history.mkdir(mode=0o700, exist_ok=True)
+    write_score_atomic(history / "recognition.json", score)
+
     # Stage 4: Drum synth, MIDI, comparison MP3s
     audio_exports = export_audio_and_midi(
         score=score,

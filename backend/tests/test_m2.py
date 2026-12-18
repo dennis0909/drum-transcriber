@@ -179,3 +179,46 @@ def test_review_only(flag,monkeypatch):
         _flag_contested_hits(bars,audio,[(.5,.5,.25)],low,ev,1000)
         assert bars[0].needs_review == real
         assert sum(map(len,bars[0].grid_16))==1
+
+@pytest.mark.parametrize("lead", [0, .57, 2.34])
+def test_impulse_wav_vs_midi(lead, tmp_path, monkeypatch):
+    from app.pipeline import stage4_audio as render
+    doc = synthetic(lead)
+    impulses = {v: [np.full((6, 2), .5, np.float32)] for v in ("BD", "SD", "SG")}
+    monkeypatch.setattr(render, "_load_kit_layers", lambda *_: (impulses, False))
+    render._render_drums_wav(doc, tmp_path/"kit.wav")
+    _export_midi(doc, tmp_path/"kit.mid", origin="song")
+    y, sr = sf.read(tmp_path/"kit.wav")
+    active = np.flatnonzero(np.abs(y[:, 0]) > .01)
+    t = active[np.r_[True, np.diff(active) > 1]] / sr
+    expected = np.array(list(note_times(tmp_path/"kit.mid")))
+    assert len(t) == len(expected) > 0
+    err = np.abs(t - expected) * 1000
+    print("kit vs MIDI", lead, len(t), "median,p95,max ms", np.percentile(err, [50, 95, 100]))
+    assert np.max(err) < .1
+
+
+def test_detector_reason_from_kit_voice(tmp_path, monkeypatch):
+    import json
+    from app.pipeline import event_trace as trace
+    from app.pipeline.diagnostics import explain_candidate
+    from app.pipeline.stage3_transcribe import _Evidence, _fuse_kick_hits, _reroute_mix_snares
+    monkeypatch.setenv("DRUM_TRACE", "1")
+    y = np.zeros(2000)
+    y[300:324] = .5
+    acts = np.zeros((200, 5))
+    acts[:, 1] = .98
+    ev = _Evidence(acts)
+    with trace.local_trace(tmp_path):
+        kicks, _ = _fuse_kick_hits({"kick": y}, y, y, y, y, [(.3, .5, .4)],
+                                   [], [], [(0, 2)], ev, 1000)
+        assert not kicks
+        toms, snares = _reroute_mix_snares([hit(.6, "FT"), hit(.9, "FT")], [.9], ev)
+        assert not toms and [h.time_sec for h in snares] == [.6]
+        trace.grid_snapshot(_quantize_bars(snares, [frame()], 4), "final")
+    rows = [json.loads(line) for line in (tmp_path/".drum-trace.jsonl").read_text().splitlines()]
+    assert explain_candidate(rows, .3, ["BD"]) == "rejected"
+    assert explain_candidate(rows, .6, ["FT"]) == "rerouted"
+    assert explain_candidate(rows, .6, ["SD"]) == "kept"
+    assert explain_candidate(rows, .9, ["FT"]) == "rejected"
+    assert explain_candidate(rows, 1.5, ["FT"]) == "no_candidate"

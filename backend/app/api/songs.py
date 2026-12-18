@@ -228,6 +228,17 @@ def update_song_score(
             ]
         if structure(current) != structure(score):
             raise HTTPException(409, "歌曲或小節結構不符，未寫入。")
+        # Record the first known score separately from later manual versions.
+        # Older projects may already contain edits, so never label this as raw AI.
+        history = project_dir / ".score-history"
+        history.mkdir(mode=0o700, exist_ok=True)
+        baseline = history / "first-known.json"
+        if not baseline.exists():
+            write_score_atomic(baseline, current)
+        if current != score:
+            write_score_atomic(history / f"before-{time.time_ns()}.json", current)
+            for old in sorted(history.glob("before-*.json"))[:-20]:
+                old.unlink(missing_ok=True)
         pending = project_dir / ".exports-pending"
         pending.touch()
         write_score_atomic(project_dir / "score.json", score)

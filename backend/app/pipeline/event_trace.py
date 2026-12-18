@@ -75,7 +75,11 @@ def grid_snapshot(bars, stage):
         for beat,division,pos,sl in slots:
             if not sl:
                 continue
-            start,end = (bar.beat_times+[bar.end_sec])[beat:beat+2]
+            times = [*bar.beat_times, bar.end_sec]
+            if beat < 0 or beat + 1 >= len(times) or division <= 0:
+                record("grid", bar.start_sec, "unknown", stage, "invalid_grid", bar=bar.bar)
+                continue
+            start, end = times[beat:beat+2]
             snap = start + (end-start)*pos/division
             for ev in sl:
                 hidden = bar.is_tacet or (division == 4 and beat in replaced)

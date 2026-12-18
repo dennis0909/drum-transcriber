@@ -184,7 +184,16 @@ def ambiguous_rate(score: ScoreDocument, thresh: float = 0.3) -> float:
 
 def explain_candidate(rows, seconds, voices, tolerance=.035):
     """Look up nearby evidence, never label a missing detection as a rejected hit."""
-    nearby = [r for r in rows if r.get("voice") in voices and abs(r["time"]-seconds) <= tolerance]
+    # Detector rows use stem names, while the grid uses kit voices.
+    # Include earlier evidence without conflating e.g. T1 with a final FT.
+    families = {"BD": ("kick",), "SD": ("snare",), "SG": ("snare",), "SR": ("snare",),
+                "T1": ("toms",), "T2": ("toms",), "FT": ("toms",), "HH": ("hh",),
+                "HO": ("hh",), "CR": ("crash", "cymbals"), "RD": ("ride", "cymbals")}
+    allowed = set(voices)
+    for v in voices:
+        allowed.update(families.get(v, ()))
+    rows = list(rows)
+    nearby = [r for r in rows if r.get("voice") in allowed and abs(r["time"]-seconds) <= tolerance]
     if not nearby:
         return "unknown" if any(r["outcome"] == "truncated" for r in rows) else "no_candidate"
     for status in ("render_shadowed", "rerouted", "merged", "rejected"):

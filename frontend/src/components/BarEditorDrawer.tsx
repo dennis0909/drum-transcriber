@@ -1,3 +1,4 @@
+import {LocalEdits} from "./LocalEdits";
 import { Audition } from "./Audition";
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ClipboardPaste, Copy, Loader2, Repeat, RotateCcw, Save, X } from "lucide-react";
@@ -259,6 +260,7 @@ export function BarEditorDrawer({
 
       <Audition key={draft.bar} draft={draft} saved={saved} songId={songId} kit={kit} />
       <div className="flex-1 min-h-36 overflow-y-auto p-3.5 sm:p-4 space-y-3">
+        <LocalEdits key={draft.bar} draft={draft} saved={saved} commit={commit} />
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label className="block text-[11px] text-slate-400 mb-1">節奏感受</label>

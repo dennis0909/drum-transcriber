@@ -94,3 +94,49 @@ def test_failed_export_blocks_stale_files_and_retry_checks_revision(library, mon
     assert retry.json() == doc
     assert not (root / "alpha/.exports-pending").exists()
     assert "x-export-status" not in api.get(url).headers
+
+
+def test_first_known_score_separate_from_edits(library):
+    api, root = library
+    current = api.get("/songs/alpha")
+    first = current.json()
+    for i in range(2):
+        edit = current.json()
+        edit["bars"][1]["cue"] = f"manual-{i}"
+        current = api.put("/songs/alpha/score?reexport=false",json=edit,
+                          headers={"If-Match":current.headers["etag"]})
+        assert current.status_code == 200
+    history = root/"alpha"/".score-history"
+    assert json.loads((history/"first-known.json").read_text()) == first
+    assert len(list(history.glob("before-*.json"))) == 2
+
+def test_midi_origin_not_written_to_project(library):
+    from io import BytesIO
+    import mido
+    api, root = library
+    folder = root/"alpha"
+    path = folder/"score.json"
+    doc = json.loads(path.read_text())
+    lead = .57
+    for b in doc["bars"]:
+        b["start_sec"] += lead
+        b["end_sec"] += lead
+        b["beat_times"] = [t + lead for t in b["beat_times"]]
+    for beat in doc["beats"]:
+        beat["time_sec"] += lead
+    doc["meta"]["duration_sec"] += lead
+    before = json.dumps(doc)
+    path.write_text(before)
+    start = {}
+    for origin in ["bar", "song"]:
+        resp = api.get("/songs/alpha/exports/midi?download=1&origin="+origin)
+        assert resp.status_code == 200
+        assert origin+".mid" in resp.headers["content-disposition"]
+        seconds = 0
+        for msg in mido.MidiFile(file=BytesIO(resp.content)):
+            seconds += msg.time
+            if msg.type == "note_on" and msg.velocity:
+                start[origin] = seconds
+                break
+    assert start["song"]-start["bar"] == pytest.approx(doc["bars"][0]["start_sec"], abs=.001)
+    assert list(folder.iterdir()) == [path] and path.read_text() == before
