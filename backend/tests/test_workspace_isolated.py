@@ -140,3 +140,20 @@ def test_midi_origin_not_written_to_project(library):
                 break
     assert start["song"]-start["bar"] == pytest.approx(doc["bars"][0]["start_sec"], abs=.001)
     assert list(folder.iterdir()) == [path] and path.read_text() == before
+
+def test_pack_download_chooses_origin_and_blocks_stale_files(library):
+    import os
+    api, root = library
+    folder = root/"alpha"
+    exports = folder/"exports"
+    exports.mkdir()
+    url = "/songs/alpha/exports/stems_pack"
+    (exports/"stems_pack.zip").write_bytes(b"song")
+    assert api.get(url).content == b"song"
+    assert api.get(url+"?origin=bar").status_code == 404
+    trimmed = exports/"stems_pack_bar.zip"
+    trimmed.write_bytes(b"bar")
+    assert api.get(url+"?origin=bar").content == b"bar"
+    assert api.get(url+"?origin=other").status_code == 422
+    os.utime(trimmed, (1, 1))
+    assert api.get(url+"?origin=bar").status_code == 409

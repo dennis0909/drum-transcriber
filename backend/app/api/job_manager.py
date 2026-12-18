@@ -251,7 +251,7 @@ class JobManager:
                 dt = Path(p["drum_track"]) if p.get("drum_track") else None
                 self._run_drum_track_worker(job_id, job.project_id, dt)
             elif job.source_type == "stems_pack":
-                self._run_stems_pack_worker(job_id, job.project_id, job.title)
+                self._run_stems_pack_worker(job_id, job.project_id, job.title, p.get("origin", "song"))
             else:
                 self._run_instruments_worker(job_id, job.project_id)
         except Exception as exc:  # workers handle their own errors; this guards the dispatch itself
@@ -424,7 +424,7 @@ class JobManager:
         )
         return self._register(job, {})
 
-    def submit_stems_pack_job(self, project_id: str, title: str) -> JobState:
+    def submit_stems_pack_job(self, project_id: str, title: str, origin: Literal["song", "bar"] = "song") -> JobState:
         """Separate guitar/bass/vocals/piano (once) and zip all stems for download."""
         now = time.time()
         job = JobState(
@@ -440,7 +440,7 @@ class JobManager:
             created_at=now,
             updated_at=now,
         )
-        return self._register(job, {})
+        return self._register(job, {"origin": origin})
 
     def _run_instruments_worker(self, job_id: str, project_id: str) -> None:
         self._update(job_id, status="running", progress=0.1, message="正在用 htdemucs_6s 分離吉他、貝斯、人聲、鋼琴...")
@@ -452,7 +452,7 @@ class JobManager:
             logger.exception("Instruments job %s failed", job_id)
             self._update(job_id, status="error", error=str(exc), message=f"分離失敗：{exc}")
 
-    def _run_stems_pack_worker(self, job_id: str, project_id: str, title: str) -> None:
+    def _run_stems_pack_worker(self, job_id: str, project_id: str, title: str, origin: str = "song") -> None:
         self._update(job_id, status="running", stage=1, progress=0.02, message="開始準備 WAV 分軌包...")
         try:
             with self._heavy(job_id):
@@ -460,6 +460,7 @@ class JobManager:
                     get_projects_root() / project_id,
                     MODEL_CACHE_DIR,
                     title,
+                    origin=origin,
                     progress_cb=lambda msg, frac: self._update(job_id, progress=frac, message=msg),
                 )
             self._update(job_id, status="done", progress=1.0, message="WAV 分軌包已完成")

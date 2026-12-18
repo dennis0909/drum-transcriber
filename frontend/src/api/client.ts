@@ -463,9 +463,9 @@ export function separateInstruments(songId: string): Promise<JobState> {
 }
 
 /** Separate guitar/bass/vocals/piano (once) and zip every stem as WAV; download when the job is done. */
-export function buildStemsPack(songId: string): Promise<JobState> {
+export function buildStemsPack(songId: string, origin: "bar"|"song"="song"): Promise<JobState> {
   if (DEMO_MODE) return Promise.reject(demoUnsupportedError());
-  return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/stems-pack`, { method: "POST" });
+  return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/stems-pack?origin=${origin}`, { method: "POST" });
 }
 
 export function removeDrumTrack(songId: string): Promise<JobState> {

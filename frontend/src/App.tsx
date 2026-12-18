@@ -119,9 +119,10 @@ function StemFilesDialog({
   refreshKey: number;
   stemsJob: JobState | null;
   onSeparateInstruments: () => void;
-  onStemsPack: () => void;
+  onStemsPack: (origin: "bar"|"song") => void;
   onClose: () => void;
 }) {
+  const [packOrigin,setPackOrigin]=useState<"bar"|"song">("song");
   const [data, setData] = useState<{ instruments_ready: boolean; files: StemFile[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -148,7 +149,7 @@ function StemFilesDialog({
             <XCircle className="w-5 h-5" />
           </button>
         </div>
-        <p className="text-[11px] text-slate-400">全部從第 0 秒對齊，44.1kHz 立體聲，直接拖進 DAW 即可。</p>
+        <p className="text-[11px] text-slate-400">單檔以原曲零秒對齊。ZIP 可另選第一小節，會裁掉前導，請搭配同一起點的 MIDI。</p>
         {data && !data.instruments_ready && (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-slate-700 p-2.5">
             <span className="text-[11px] text-slate-400">吉他、貝斯、人聲、鋼琴還沒分離（約 40 秒）。</span>
@@ -184,9 +185,14 @@ function StemFilesDialog({
             ))}
           </ul>
         )}
+        <label className="flex items-center gap-3 text-sm">ZIP 起點
+          <select className="tool" disabled={packing} value={packOrigin} onChange={e=>setPackOrigin(e.target.value==="bar"?"bar":"song")}>
+            <option value="song">原曲零秒</option><option value="bar">第一小節</option>
+          </select>
+        </label>
         <button
           type="button"
-          onClick={onStemsPack}
+          onClick={()=>onStemsPack(packOrigin)}
           disabled={packing}
           className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
         >
@@ -886,11 +892,11 @@ export function App() {
     }
   }
 
-  async function handleStemsPack() {
+  async function handleStemsPack(origin:"bar"|"song") {
     const songId = selectedId;
     if (!songId) return;
     try {
-      const job = await buildStemsPack(songId);
+      const job = await buildStemsPack(songId,origin);
       setStemsJob(job);
       watchJob(job.job_id, (next) => {
         setStemsJob(next);
@@ -898,7 +904,7 @@ export function App() {
           setStemsJob(null);
           if (selectedIdRef.current === songId) setInstrumentsReady(true);
           notify("WAV 分軌包已完成，開始下載");
-          window.location.href = exportUrl(songId, "stems_pack", true);
+          window.location.href = exportUrl(songId, "stems_pack", true)+"&origin="+origin;
         } else if (next.status === "error") {
           setStemsJob(null);
           notify(next.error || next.message, "err");
@@ -1320,7 +1326,7 @@ export function App() {
           instrumentsProgress={instrumentsJob && instrumentsJob.project_id === selectedId ? instrumentsJob.progress : null}
           stemsJob={stemsJob && stemsJob.project_id === selectedId ? stemsJob : null}
           onSeparateInstruments={() => void handleSeparateInstruments()}
-          onStemsPack={() => void handleStemsPack()}
+          onStemsPack={origin => void handleStemsPack(origin)}
           onClose={() => setStemsDialogOpen(false)}
         />
       )}

@@ -26,7 +26,7 @@ from pydantic import BaseModel
 
 from app.api.job_manager import JobState, get_projects_root, job_manager
 from app.api.jobs import ALLOWED_AUDIO_EXTS
-from app.pipeline.stems_pack import instruments_ready, pack_entries, render_metronome_wav
+from app.pipeline.stems_pack import BAR_PACK_NAME, PACK_NAME, instruments_ready, pack_entries, render_metronome_wav
 from app.api.library_store import VALID_SONG_ID_RE, load_library_state, remove_song_from_library
 from app.models.score import BarData, ScoreDocument
 from app.pipeline.orchestrator import _find_source_audio, re_export_project, re_synth_project, write_score_atomic
@@ -329,11 +329,11 @@ async def download_stem_file(song_id: str, key: str) -> FileResponse:
 
 
 @router.post("/{song_id}/stems-pack", response_model=JobState)
-async def build_song_stems_pack(song_id: str) -> JobState:
+async def build_song_stems_pack(song_id: str, origin: Literal["song", "bar"] = Query("song")) -> JobState:
     """Zip drums, drum parts, guitar, bass, vocals, piano, other, backing and the transcribed drums as WAV."""
     project_dir = _safe_project_dir(song_id)
     _require_exports(project_dir)
-    return job_manager.submit_stems_pack_job(song_id, _load_score(project_dir).meta.title)
+    return job_manager.submit_stems_pack_job(song_id, _load_score(project_dir).meta.title, origin)
 
 
 @router.delete("/{song_id}/drum-track", response_model=JobState)
@@ -669,12 +669,17 @@ async def download_export(
         "compare_mp3": ("compare_mix.mp3", "audio/mpeg", f"{title_clean}_左原曲右採譜.mp3"),
         "backing_plus_mp3": ("backing_plus_drums.mp3", "audio/mpeg", f"{title_clean}_無鼓伴奏加採譜鼓.mp3"),
         "html": ("drum_score.html", "text/html", f"{title_clean}_鼓譜.html"),
-        "stems_pack": ("stems_pack.zip", "application/zip", f"{title_clean}_WAV分軌.zip"),
+        "stems_pack": (BAR_PACK_NAME if origin == "bar" else PACK_NAME, "application/zip", f"{title_clean}_WAV分軌_{origin}.zip"),
     }
     filename, media_type, dl_name = mapping[kind]
     path = project_dir / "exports" / filename
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"找不到匯出檔案：{filename}")
+
+    if kind == "stems_pack":
+        sources = [project_dir / "score.json", *(p for p, _ in pack_entries(project_dir))]
+        if any(p.stat().st_mtime_ns > path.stat().st_mtime_ns for p in sources):
+            raise HTTPException(409, "分軌或譜面已更新，請重新打包。")
 
     headers: dict[str, str] = {}
     if download:

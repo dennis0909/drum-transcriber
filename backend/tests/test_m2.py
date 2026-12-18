@@ -222,3 +222,35 @@ def test_detector_reason_from_kit_voice(tmp_path, monkeypatch):
     assert explain_candidate(rows, .6, ["SD"]) == "kept"
     assert explain_candidate(rows, .9, ["FT"]) == "rejected"
     assert explain_candidate(rows, 1.5, ["FT"]) == "no_candidate"
+
+
+@pytest.mark.parametrize("origin", ["song", "bar"])
+def test_pack_origin_and_originals(tmp_path, monkeypatch, origin):
+    """Exercise the zip writer only. No worker, separation, model, or source audio."""
+    import io
+    import zipfile
+    from app.pipeline import stems_pack as pack
+    doc = synthetic(.57)
+    (tmp_path/"score.json").write_text(doc.model_dump_json())
+    (tmp_path/"stems").mkdir()
+    (tmp_path/"exports").mkdir()
+    source = tmp_path/"stems/drums.wav"
+    rate = 8000
+    samples = np.zeros((2*rate, 2))
+    samples[4560] = [.25, -.25]
+    sf.write(source, samples, rate)
+    original = source.read_bytes()
+    monkeypatch.setattr(pack, "_find_source_audio", lambda *_: None)
+    monkeypatch.setattr(pack, "split_instruments", lambda *_: None)
+    options = {} if origin == "song" else {"origin": origin}
+    archive = pack.build_stems_pack(tmp_path, tmp_path, "mock", **options)
+    assert archive.name == ("stems_pack.zip" if origin == "song" else "stems_pack_bar.zip")
+    shift = 4560 if origin == "bar" else 0
+    with zipfile.ZipFile(archive) as z:
+        drums, sr = sf.read(io.BytesIO(z.read("mock/01_drums.wav")))
+        click, cr = sf.read(io.BytesIO(z.read("mock/09_metronome.wav")))
+    assert sr == cr == rate
+    assert len(drums) == len(click) == len(samples)-shift
+    assert np.argmax(drums[:, 0]) == 4560-shift
+    assert np.flatnonzero(click[:, 0])[0] == 4560-shift+1
+    assert source.read_bytes() == original

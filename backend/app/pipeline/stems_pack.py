@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import zipfile
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import soundfile as sf
@@ -16,6 +17,7 @@ from app.pipeline.orchestrator import _find_source_audio
 from app.pipeline.stage1_separate import DRUM_SUB_STEMS, INSTRUMENT_STEMS, split_instruments
 
 PACK_NAME = "stems_pack.zip"
+BAR_PACK_NAME = "stems_pack_bar.zip"
 INSTRUMENTS_DIR = "instruments"
 METRONOME_NAME = "metronome_click.wav"
 
@@ -81,7 +83,11 @@ def build_stems_pack(
     model_cache_dir: Path,
     title: str,
     progress_cb: Optional[Callable[[str, float], None]] = None,
+    *,
+    origin: str = "song",
 ) -> Path:
+    if origin not in ("song", "bar"):
+        raise ValueError("Unsupported time origin")
     project_dir = Path(project_dir)
     if progress_cb:
         progress_cb("正在用 htdemucs_6s 分離吉他、貝斯、人聲、鋼琴...", 0.05)
@@ -89,18 +95,36 @@ def build_stems_pack(
     render_metronome_wav(project_dir)
 
     entries = pack_entries(project_dir)
-    out = project_dir / "exports" / PACK_NAME
-    if origin not in ("song", "bar"):
-        raise ValueError("Unsupported time origin")
-    if out.exists() and out.stat().st_mtime >= max(p.stat().st_mtime for p, _ in entries):
+    out = project_dir / "exports" / (PACK_NAME if origin == "song" else BAR_PACK_NAME)
+    inputs = [project_dir / "score.json", *(path for path, _ in entries)]
+    if out.exists() and out.stat().st_mtime_ns >= max(p.stat().st_mtime_ns for p in inputs):
         return out
     if progress_cb:
         progress_cb("正在打包 WAV 分軌...", 0.8)
     folder = re.sub(r'[\\/:*?"<>|]+', "_", title).strip() or project_dir.name
-    tmp = out.with_suffix(".tmp")
-    # WAV barely compresses; storing keeps packing fast.
-    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
-        for path, name in entries:
-            zf.write(path, f"{folder}/{name}")
-    tmp.replace(out)
+    # Crop the full-length click and every stem exactly once at its own sample rate.
+    # Stage in the export directory so the completed zip can replace atomically.
+    zero = 0.0
+    if origin == "bar":
+        from app.pipeline.stage4_audio import timeline_origin
+        score = ScoreDocument.model_validate_json((project_dir / "score.json").read_text(encoding="utf-8"))
+        zero = timeline_origin(score, origin)
+    with TemporaryDirectory(dir=out.parent) as staging:
+        tmp = Path(staging) / "out.zip"
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+            for path, name in entries:
+                if zero:
+                    trimmed = Path(staging) / "stem.wav"
+                    with sf.SoundFile(path) as src, sf.SoundFile(
+                        trimmed, "w", samplerate=src.samplerate, channels=src.channels, subtype=src.subtype
+                    ) as dst:
+                        skip = round(zero * src.samplerate)
+                        if skip >= len(src):
+                            raise ValueError(f"{name} ends before the first bar")
+                        src.seek(skip)
+                        for chunk in src.blocks(blocksize=65536, dtype="float64"):
+                            dst.write(chunk)
+                    path = trimmed
+                zf.write(path, f"{folder}/{name}")
+        tmp.replace(out)
     return out

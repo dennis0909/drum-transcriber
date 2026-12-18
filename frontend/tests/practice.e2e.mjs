@@ -106,3 +106,29 @@ for(const [width,height] of [[320,568],[390,844],[844,390],[768,1024],[1024,768]
  assert.ok(metrics.right<=width && metrics.over<=1 && metrics.extra<=2)
  if(width<1200)assert.ok(metrics.play>=56 && metrics.stop>=44)
 })
+
+test("D06 mocked WAV ZIP keeps the requested origin through download",async t=>{
+ let mode=""
+ const p=await fixture(browser,t,async(r,path)=>{
+   if(path.endsWith('/stems-files')) {
+     await r.fulfill({json:{instruments_ready:true,files:[]}})
+   }else if(path.endsWith('/stems-pack')){
+     mode=new URL(r.request().url()).searchParams.get('origin')
+     await r.fulfill({json:{job_id:"stub",project_id:"demo-rock-anthem",status:"queued"}})
+   }else if(path==="/api/jobs/stub/events"){
+     await r.fulfill({contentType:'text/event-stream',body:'data: {"status":"done"}\n\n'})
+   }else if(path.endsWith('/exports/stems_pack')){
+     await r.fulfill({headers:{'content-disposition':'attachment; filename=mock.zip'},body:'mock'})
+   }else return false
+   return true
+ })
+ await btn(p,"匯出").click()
+ await p.getByRole('button',{name:/WAV 分軌（鼓/}).click()
+ const select=p.getByLabel("ZIP 起點")
+ assert.equal(await select.inputValue(),"song")
+ await select.selectOption("bar")
+ const request=p.waitForRequest(r=>r.url().includes("/exports/stems_pack"))
+ await p.getByRole('button',{name:/全部打包/}).click()
+ assert.equal(new URL((await request).url()).searchParams.get("origin"),"bar")
+ assert.equal(mode,"bar")
+})
