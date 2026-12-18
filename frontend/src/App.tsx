@@ -37,7 +37,7 @@ import {
   type ScoreLayout,
   fetchScore,
   checkSystems,
-  activateEdition,
+  activateEdition, availableEditions, editionNames, type Edition,
   retryExport,
   exportFailed,
   fetchSongs,
@@ -803,10 +803,10 @@ export function App() {
 
   const edition = score?.meta.models_used.score_edition;
   const [changingEdition, setChangingEdition] = useState(false);
-  async function toggleEdition() {
+  async function toggleEdition(next: Edition) {
     if (!score || !selectedId || dirtyRef.current || editingBarNum !== null ||
         loadingSong || writing.current || refreshNeeded || stage) return;
-    const next = edition === "legacy" ? "enhanced" : "legacy";
+    if (next === edition || !availableEditions(score).includes(next)) return;
     setChangingEdition(true);
     clearTransport();
     setFocusedBar(null);
@@ -1019,7 +1019,7 @@ export function App() {
   const editorPanel = editingBar && score && selectedId && (
     <BarEditorDrawer
       bar={editingBar}
-      saved={barsByNum.get(editingBar.bar)!} songId={selectedId} kit={score.meta.drum_kit || "black_pearl"}
+      score={score} saved={barsByNum.get(editingBar.bar)!} songId={selectedId} kit={score.meta.drum_kit || "black_pearl"}
       beatsPerBar={score.meta.beats_per_bar ?? 4}
       dirtyCount={dirtyCount}
       saving={savingBars || switchingKit}
@@ -1136,14 +1136,18 @@ export function App() {
               <div className="flex items-center gap-2 flex-wrap">
                 <button className="tool" aria-pressed={practiceOnly} onClick={()=>setPracticeOnly(v=>!v)}>{practiceOnly?"顯示工具":"專注練習"}</button>
                 <button className="tool" disabled={savingBars || switchingKit} onClick={()=>setStage(true)}>演出清單</button>
-                {!DEMO_MODE && (edition === "enhanced" || edition === "legacy") && (
-                  <button className="tool min-h-11 disabled:opacity-50" type="button"
-                    disabled={savingBars || switchingKit || loadingSong || changingEdition || refreshNeeded ||
-                      editingBarNum !== null || dirtyCount > 0 || stage}
-                    title={dirtyCount ? "先儲存編輯再切換" : "停止播放並切換鼓譜，兩版分別儲存"}
-                    onClick={() => void toggleEdition()}>
-                    {changingEdition ? "切換中…" : edition === "legacy" ? "舊譜 · 切換新版" : "新版 · 切換舊譜"}
-                  </button>
+                {!DEMO_MODE && edition && availableEditions(score).length>1 && (
+                  <label className="flex items-center gap-2 text-sm">
+                    {changingEdition ? "切換中…" : "鼓譜版本"}
+                    <select className="min-h-11 rounded-xl bg-slate-800 border border-slate-600 px-3 disabled:opacity-50"
+                      aria-label="鼓譜版本" title="切換時會停止播放，各版本分別儲存"
+                      value={edition}
+                      disabled={savingBars || switchingKit || loadingSong || changingEdition || refreshNeeded ||
+                        editingBarNum !== null || dirtyCount > 0 || stage}
+                      onChange={e => void toggleEdition(e.target.value as Edition)}>
+                      {availableEditions(score).map(id=><option key={id} value={id}>{editionNames[id]}</option>)}
+                    </select>
+                  </label>
                 )}
                 {stage && <StagePanel available={songs} current={selectedId} dirty={dirtyCount>0} close={()=>setStage(false)}/>}
                 {practiceOnly && <span className="text-xs">{score.meta.title}</span>}

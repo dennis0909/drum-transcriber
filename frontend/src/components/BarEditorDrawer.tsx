@@ -1,12 +1,14 @@
+import { CorrectionHints } from "./CorrectionHints";
 import {LocalEdits} from "./LocalEdits";
 import { Audition } from "./Audition";
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ClipboardPaste, Copy, Loader2, Repeat, RotateCcw, Save, X } from "lucide-react";
-import { VOICE_CODES, VOICE_LABELS, type BarData, type HitEvent, type TupletGroup, type VoiceCode } from "../types/score";
+import { VOICE_CODES, VOICE_LABELS, type BarData, type ScoreDocument, type HitEvent, type TupletGroup, type VoiceCode } from "../types/score";
 
 interface BarEditorDrawerProps {
   bar: BarData | null;
   saved: BarData;
+  score: ScoreDocument;
   songId: string;
   kit: string;
   beatsPerBar: number;
@@ -82,7 +84,7 @@ function convertBeat(bar: BarData, beat: number, division: Division): BarData {
 }
 
 export function BarEditorDrawer({
-  bar, saved, songId, kit,
+  bar, saved, score, songId, kit,
   beatsPerBar,
   dirtyCount,
   saving,
@@ -260,6 +262,7 @@ export function BarEditorDrawer({
 
       <Audition key={draft.bar} draft={draft} saved={saved} songId={songId} kit={kit} />
       <div className="flex-1 min-h-36 overflow-y-auto p-3.5 sm:p-4 space-y-3">
+        <CorrectionHints key={songId+":"+draft.bar} songId={songId} score={score} draft={draft} saved={saved} commit={commit} saving={saving}/>
         <LocalEdits key={draft.bar} draft={draft} saved={saved} commit={commit} />
         <div className="flex flex-wrap items-end gap-3">
           <div>

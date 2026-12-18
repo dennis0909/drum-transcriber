@@ -217,3 +217,67 @@ def test_edition_rollback_on_failed_score_commit(library, monkeypatch):
     assert (folder / "exports/drums.mid").read_text() == "enhanced"
     assert (folder / ".score-editions/legacy/exports/drums.mid").read_text() == "legacy"
     assert not (folder / ".exports-pending").exists()
+
+
+def _learning_song(root):
+    path = root / "alpha/score.json"
+    doc = json.loads(path.read_bytes())
+    doc["meta"]["models_used"]["score_edition"] = "nuance"
+    for bar in doc["bars"][:5]:
+        bar.update(is_tacet=False,feel="standard",local_bpm=120,tuplets=[],
+                   grid_16=[[{"v":"SD" if n==4 else "HH","vel":90}] if n%2==0 else []
+                            for n in range(16)])
+    path.write_text(json.dumps(doc))
+
+
+def test_learning_repeated_saves_conflict_revert_and_scope(library):
+    api, root = library
+    _learning_song(root)
+    url="/songs/alpha"
+    def correct(number,voice):
+        current=api.get(url)
+        doc=current.json()
+        doc["bars"][number-1]["grid_16"][4]=[{"v":voice,"vel":44}]
+        saved=api.put(url+"/score?reexport=false",json=doc,headers={"If-Match":current.headers["etag"]})
+        assert saved.status_code==200
+        return saved.headers["etag"]
+    def ask(token,bar=5):
+        return api.get(url+f"/corrections/{bar}",headers={"If-Match":token})
+    token=correct(1,"SG")
+    assert ask(token).json()==[]
+    current=correct(2,"SG")
+    assert ask(token).status_code==412
+    assert ask(current).json()==[dict(beat=1,division=4,slot=0,add=["SG"],remove=["SD"],examples=[1,2])]
+    assert ask(current,1).json()==[]
+    assert api.get(url+"/corrections/5").status_code==428
+    current=correct(3,"SR")
+    assert ask(current).json()==[]
+    current=correct(3,"SD")
+    assert ask(current).json()[0]["examples"]==[1,2]
+    with (root/"alpha/corrections.jsonl").open("a") as stream:
+        stream.write("truncated")
+    assert ask(current).json()[0]["add"]==["SG"]
+    path=root/"alpha/score.json"
+    doc=json.loads(path.read_bytes())
+    doc["meta"]["models_used"]["score_edition"]="legacy"
+    path.write_text(json.dumps(doc))
+    assert ask(api.get(url).headers["etag"]).json()==[]
+
+
+def test_learning_32nd_kick_no_transfer_across_subdivision(library):
+    api,root=library
+    _learning_song(root)
+    path=root/"alpha/score.json"
+    doc=json.loads(path.read_bytes())
+    for b in doc["bars"][:3]:
+        b["grid_16"][:4]=[[],[],[],[]]
+        b["tuplets"]=[dict(beat=0,division=8,hits=[[{"v":"BD","vel":95}]]+[[] for _ in range(7)])]
+    path.write_text(json.dumps(doc))
+    res=api.get("/songs/alpha")
+    doc=res.json()
+    for b in doc["bars"][:2]:
+        b["tuplets"][0]["hits"][1]=[{"v":"BD","vel":90}]
+    update=api.put("/songs/alpha/score?reexport=false",json=doc,headers={"If-Match":res.headers["etag"]})
+    head={"If-Match":update.headers["etag"]}
+    assert api.get("/songs/alpha/corrections/3",headers=head).json()[0]["division"]==8
+    assert api.get("/songs/alpha/corrections/4",headers=head).json()==[]

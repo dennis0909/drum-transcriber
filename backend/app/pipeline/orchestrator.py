@@ -30,7 +30,7 @@ MODEL_CACHE_DIR = PROJECT_ROOT / "model_cache"
 ProgressCallback = Callable[[int, str, float], None]
 
 # Sources whose changes alter transcription output; stems (Stage 1) are cached inputs, Stages 4-5 are renders.
-PIPELINE_REV_SOURCES = ("stage2_structure.py", "stage3_transcribe.py", "adtof_adapter.py", "event_trace.py", "diagnostics.py", "recovery.py")
+PIPELINE_REV_SOURCES = ("stage2_structure.py", "stage3_transcribe.py", "adtof_adapter.py", "event_trace.py", "diagnostics.py", "recovery.py", "nuance.py")
 
 
 def pipeline_revision() -> str:

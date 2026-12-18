@@ -24,6 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from app.api.correction_learning import grid as _bar_voices, suggest
 from app.api.job_manager import JobState, get_projects_root, job_manager
 from app.api.jobs import ALLOWED_AUDIO_EXTS
 from app.pipeline.stems_pack import BAR_PACK_NAME, PACK_NAME, instruments_ready, pack_entries, render_metronome_wav
@@ -73,17 +74,6 @@ def _load_score(project_dir: Path) -> ScoreDocument:
     return ScoreDocument.model_validate_json(score_path.read_text(encoding="utf-8"))
 
 
-def _bar_voices(bar: BarData) -> dict:
-    return {
-        "is_tacet": bar.is_tacet,
-        "grid_16": [[e.v for e in slot] for slot in bar.grid_16],
-        "tuplets": [
-            {"beat": tg.beat, "division": tg.division, "hits": [[e.v for e in slot] for slot in tg.hits]}
-            for tg in bar.tuplets
-        ],
-    }
-
-
 def _log_corrections(project_dir: Path, old: ScoreDocument, new: ScoreDocument) -> int:
     """Append user-edited bars (before/after voices) to corrections.jsonl as ground truth for evaluation."""
     old_by_bar = {b.bar: b for b in old.bars}
@@ -102,6 +92,7 @@ def _log_corrections(project_dir: Path, old: ScoreDocument, new: ScoreDocument) 
                     "end_sec": bar.end_sec,
                     "beat_times": bar.beat_times,
                     "pipeline_rev": new.meta.models_used.get("pipeline_rev"),
+                    "edition": new.meta.models_used.get("score_edition","single"),
                     "before": before,
                     "after": after,
                 }
@@ -175,6 +166,13 @@ def _version(song_id: str, score: ScoreDocument) -> str:
 
 def _tag(response: Response, song_id: str, score: ScoreDocument) -> ScoreDocument:
     response.headers["ETag"] = _version(song_id, score)
+    response.headers["X-Local-Learning"] = "1"
+    root = get_projects_root() / song_id / ".score-editions"
+    active = score.meta.models_used.get("score_edition")
+    if active:
+        response.headers["X-Score-Editions"] = ",".join(
+            name for name in ("nuance", "enhanced", "legacy")
+            if name == active or (root / name / "score.json").is_file())
     response.headers["Cache-Control"] = "no-store"
     return score
 
@@ -203,9 +201,22 @@ def _check_version(song_id: str, score: ScoreDocument, token: str | None) -> Non
         raise HTTPException(412, "譜面版本已變更。請先保留修改，再重新載入比對。")
 
 
+@router.get("/{song_id}/corrections/{bar_number}")
+def correction_suggestions(song_id: str, bar_number: int, response: Response,
+                           if_match: str | None = Header(None)) -> list[dict]:
+    with _locked_project(song_id) as folder:
+        score = _load_score(folder)
+        _check_version(song_id, score, if_match)
+        bar = next((b for b in score.bars if b.bar == bar_number), None)
+        if not bar:
+            raise HTTPException(404, "找不到小節")
+        response.headers["Cache-Control"] = "no-store"
+        return suggest(folder, score, bar)
+
+
 @router.post("/{song_id}/editions/{edition}", response_model=ScoreDocument)
 def activate_edition(
-    song_id: str, edition: Literal["legacy", "enhanced"], response: Response,
+    song_id: str, edition: Literal["legacy", "enhanced", "nuance"], response: Response,
     if_match: str | None = Header(None),
 ) -> ScoreDocument:
     """Archive current edits and activate the other score with its own rendered files."""
@@ -214,7 +225,7 @@ def activate_edition(
         _check_version(song_id, current, if_match)
         _require_exports(folder)
         active = current.meta.models_used.get("score_edition")
-        if active not in ("legacy", "enhanced"):
+        if active not in ("legacy", "enhanced", "nuance"):
             raise HTTPException(409, "這首歌沒有可切換的版本。")
         if active == edition:
             return _tag(response, song_id, current)

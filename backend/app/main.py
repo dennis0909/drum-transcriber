@@ -49,7 +49,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["ETag", "X-Score-Version", "X-Export-Status"],
+    expose_headers=["X-Local-Learning", "X-Score-Editions", "ETag", "X-Score-Version", "X-Export-Status"],
 )
 
 app.include_router(jobs_router, prefix="/api")

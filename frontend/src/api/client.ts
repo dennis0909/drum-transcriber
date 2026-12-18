@@ -13,6 +13,7 @@ import type {
   ScoreDocument,
   SongSummary,
   WaveformData,
+  VoiceCode,
 } from "../types/score";
 
 export const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true";
@@ -246,12 +247,34 @@ export function checkSystems(doc: ScoreDocument, systems: RenderSystemsPayload, 
     throw new Error("鼓譜版本已變更，請重載後再試。");
   return systems;
 }
+export const editionNames = {nuance:"細節版",enhanced:"前版",legacy:"原始譜"} as const;
+export type Edition = keyof typeof editionNames;
+const editions = new WeakMap<ScoreDocument,Edition[]>();
+const learning = new WeakSet<ScoreDocument>();
+export const canLearn = (doc:ScoreDocument) => learning.has(doc);
+export function availableEditions(doc:ScoreDocument) {
+  return editions.get(doc) ?? [];
+}
+
+export interface LearnedChange {
+  beat:number;division:number;slot:number;add:VoiceCode[];remove:VoiceCode[];examples:number[];
+}
+export function fetchCorrections(id:string,doc:ScoreDocument,bar:number,signal:AbortSignal) {
+  return jsonFetch<LearnedChange[]>(`/api/songs/${encodeURIComponent(id)}/corrections/${bar}`,{
+    headers:precondition(doc),signal,cache:"no-store",
+  });
+}
+
 async function scoreRequest(url: string, init?: RequestInit) {
-  let etag = "", failed = false;
+  let etag = "", failed = false, local = false, labels = "";
   const doc = await jsonFetch<ScoreDocument>(url, init, headers => {
     etag = headers.get("ETag") ?? "";
+    labels = headers.get("X-Score-Editions") ?? "";
+    local = headers.get("X-Local-Learning") === "1";
     failed = headers.get("X-Export-Status") === "failed";
   });
+  if (local && etag && !DEMO_MODE) learning.add(doc);
+  editions.set(doc,labels.split(",").filter((v):v is Edition=>Object.prototype.hasOwnProperty.call(editionNames,v)));
   if (etag) versions.set(doc, etag);
   if (failed) failedExports.add(doc);
   return doc;
@@ -261,7 +284,7 @@ function precondition(base: ScoreDocument) {
   if (!token) throw new Error("缺少譜面版本，請確認後端已更新並重新載入。");
   return { "Content-Type": "application/json", "If-Match": token };
 }
-export function activateEdition(id: string, edition: "legacy" | "enhanced", base: ScoreDocument) {
+export function activateEdition(id: string, edition: Edition, base: ScoreDocument) {
   return scoreRequest(`/api/songs/${encodeURIComponent(id)}/editions/${edition}`, {
     method: "POST", headers: precondition(base),
   });
