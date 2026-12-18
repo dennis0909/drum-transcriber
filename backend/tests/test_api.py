@@ -112,7 +112,9 @@ def test_isolated_edit_reexport_and_delete(tmp_path: Path, monkeypatch: pytest.M
     target_bar.cue = "API編輯測試過門"
     target_bar.grid_16[0].append(HitEvent(v="T1", vel=105))
 
-    res_put = client.put("/api/songs/tmp-edit-test/score?reexport=true", json=doc.model_dump())
+    version = client.get("/api/songs/tmp-edit-test").headers["etag"]
+    res_put = client.put("/api/songs/tmp-edit-test/score?reexport=true", json=doc.model_dump(),
+                         headers={"If-Match": version})
     assert res_put.status_code == 200
     updated = ScoreDocument.model_validate(res_put.json())
     assert updated.bars[16].cue == "API編輯測試過門"

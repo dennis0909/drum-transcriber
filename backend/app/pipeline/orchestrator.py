@@ -159,7 +159,7 @@ def run_full_pipeline(
         bars=bars,
     )
     score_path = project_dir / "score.json"
-    score_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")
+    write_score_atomic(score_path, score)
 
     # Stage 4: Drum synth, MIDI, comparison MP3s
     audio_exports = export_audio_and_midi(
@@ -186,7 +186,7 @@ def run_full_pipeline(
         "backing_plus_mp3": str(audio_exports["backing_plus_mp3"]),
         "drums_synth_wav": str(audio_exports["drums_synth_wav"]),
     }
-    score_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")
+    write_score_atomic(score_path, score)
     return project_dir, score
 
 
@@ -233,7 +233,7 @@ def re_export_project(
         "backing_plus_mp3": str(audio_exports["backing_plus_mp3"]),
         "drums_synth_wav": str(audio_exports["drums_synth_wav"]),
     }
-    score_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")
+    write_score_atomic(score_path, score)
     return score
 
 
@@ -274,5 +274,17 @@ def re_synth_project(
             "drums_synth_wav": str(audio_exports["drums_synth_wav"]),
         }
     )
-    score_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")
+    write_score_atomic(score_path, score)
     return score
+
+def write_score_atomic(path: Path, score: ScoreDocument) -> None:
+    """Readers see either complete version, including during re-export."""
+    from tempfile import NamedTemporaryFile
+
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+    try:
+        temp.write_text(score.model_dump_json(indent=2), encoding="utf-8")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)

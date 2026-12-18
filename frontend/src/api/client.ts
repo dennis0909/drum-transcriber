@@ -111,7 +111,7 @@ function demoUnsupportedError(): Error {
   return new Error("Demo 展示模式未開放 AI 採譜與後端檔案操作");
 }
 
-async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+async function jsonFetch<T>(url: string, init?: RequestInit, inspect?: (headers: Headers) => void): Promise<T> {
   const res = await fetch(url, init);
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
@@ -123,6 +123,7 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(msg);
   }
+  inspect?.(res.headers);
   return res.json() as Promise<T>;
 }
 
@@ -233,7 +234,38 @@ export async function fetchDrumKits(): Promise<DrumKitOption[]> {
   return jsonFetch<DrumKitOption[]>("/api/songs/drum-kits");
 }
 
-export async function switchSongDrumKit(songId: string, drumKit: string): Promise<ScoreDocument> {
+// Bind preconditions to the actual snapshot. A late GET must never
+// silently upgrade the version used by a different editor.
+const versions = new WeakMap<object, string>();
+const failedExports = new WeakSet<ScoreDocument>();
+export const exportFailed = (doc: ScoreDocument) => failedExports.has(doc);
+export function checkSystems(doc: ScoreDocument, systems: RenderSystemsPayload) {
+  if (versions.has(systems) && versions.get(systems) !== versions.get(doc))
+    throw new Error("鼓譜版本已變更，請重載後再試。");
+  return systems;
+}
+async function scoreRequest(url: string, init?: RequestInit) {
+  let etag = "", failed = false;
+  const doc = await jsonFetch<ScoreDocument>(url, init, headers => {
+    etag = headers.get("ETag") ?? "";
+    failed = headers.get("X-Export-Status") === "failed";
+  });
+  if (etag) versions.set(doc, etag);
+  if (failed) failedExports.add(doc);
+  return doc;
+}
+function precondition(base: ScoreDocument) {
+  const token = versions.get(base);
+  if (!token) throw new Error("缺少譜面版本，請確認後端已更新並重新載入。");
+  return { "Content-Type": "application/json", "If-Match": token };
+}
+export function retryExport(id: string, base: ScoreDocument) {
+  return scoreRequest(`/api/songs/${encodeURIComponent(id)}/reexport`, {
+    method: "POST", headers: precondition(base),
+  });
+}
+
+export async function switchSongDrumKit(songId: string, drumKit: string, base: ScoreDocument): Promise<ScoreDocument> {
   if (DEMO_MODE) {
     const cur = demoCache.scores.get(songId) ?? (await fetchScore(songId));
     const nextScore: ScoreDocument = {
@@ -246,9 +278,9 @@ export async function switchSongDrumKit(songId: string, drumKit: string): Promis
     prepareDemoSongAudioById(songId, nextScore, nextRev);
     return nextScore;
   }
-  return jsonFetch<ScoreDocument>(`/api/songs/${encodeURIComponent(songId)}/kit`, {
+  return scoreRequest(`/api/songs/${encodeURIComponent(songId)}/kit`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: precondition(base),
     body: JSON.stringify({ drum_kit: drumKit }),
   });
 }
@@ -264,7 +296,7 @@ export async function fetchScore(songId: string): Promise<ScoreDocument> {
     prepareDemoSongAudioById(songId, sc, rev);
     return sc;
   }
-  return jsonFetch<ScoreDocument>(`/api/songs/${encodeURIComponent(songId)}`);
+  return scoreRequest(`/api/songs/${encodeURIComponent(songId)}`);
 }
 
 export function deleteSong(songId: string): Promise<{ deleted: string }> {
@@ -274,7 +306,7 @@ export function deleteSong(songId: string): Promise<{ deleted: string }> {
   });
 }
 
-export async function saveScore(songId: string, score: ScoreDocument, reexport = true): Promise<ScoreDocument> {
+export async function saveScore(songId: string, score: ScoreDocument, base: ScoreDocument, reexport = true): Promise<ScoreDocument> {
   if (DEMO_MODE) {
     const nextRev = (demoCache.revs.get(songId) ?? 0) + 1;
     demoCache.scores.set(songId, score);
@@ -282,11 +314,11 @@ export async function saveScore(songId: string, score: ScoreDocument, reexport =
     prepareDemoSongAudioById(songId, score, nextRev);
     return score;
   }
-  return jsonFetch<ScoreDocument>(
+  return scoreRequest(
     `/api/songs/${encodeURIComponent(songId)}/score?reexport=${reexport ? "true" : "false"}`,
     {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: precondition(base),
       body: JSON.stringify(score),
     }
   );
@@ -306,7 +338,13 @@ export async function fetchRenderSystems(songId: string, layout: ScoreLayout = "
     demoCache.systems.set(cacheKey, payload);
     return payload;
   }
-  return jsonFetch<RenderSystemsPayload>(`/api/songs/${encodeURIComponent(songId)}/render-systems?layout=${layout}`);
+  let tag = "";
+  const systems = await jsonFetch<RenderSystemsPayload>(
+    `/api/songs/${encodeURIComponent(songId)}/render-systems?layout=${layout}`,
+    undefined, headers => { tag = headers.get("X-Score-Version") ?? ""; }
+  );
+  if (tag) versions.set(systems, tag);
+  return systems;
 }
 
 export async function fetchWaveform(songId: string): Promise<WaveformData> {

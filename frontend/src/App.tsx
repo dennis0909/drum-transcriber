@@ -34,6 +34,9 @@ import {
   fetchRenderSystems,
   type ScoreLayout,
   fetchScore,
+  checkSystems,
+  retryExport,
+  exportFailed,
   fetchSongs,
   fetchWaveform,
   removeDrumTrack,
@@ -340,6 +343,7 @@ export function App() {
   });
   const scoreLayoutRef = useRef(scoreLayout);
   scoreLayoutRef.current = scoreLayout;
+  const [waveformMissing, setWaveformMissing] = useState(false);
   const [waveform, setWaveform] = useState<WaveformData | null>(null);
   const [loadingSong, setLoadingSong] = useState(false);
 
@@ -369,71 +373,120 @@ export function App() {
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
 
+  const session = useRef(0);
+  const dirtyCount = Object.keys(drafts).length;
+  const dirtyRef = useRef(0);
+  dirtyRef.current = dirtyCount;
+  const editRevision = useRef(new Map<number, number>());
+  const pendingSave = useRef(false);
+  const confirmDiscardDrafts = useCallback(() => {
+    const count = dirtyRef.current;
+    return count === 0 || window.confirm(`有 ${count} 個小節的修改尚未儲存，確定要放棄嗎？`);
+  }, []);
+  const layoutSeq = useRef(0);
+  const writing = useRef(false);
+  const [refreshNeeded, setRefreshNeeded] = useState(false);
   const changeScoreLayout = useCallback(
     async (layout: ScoreLayout) => {
+      if (writing.current || !score) return;
+      const request = ++layoutSeq.current;
       setScoreLayout(layout);
       localStorage.setItem("scoreLayout", layout);
       const songId = selectedIdRef.current;
       if (!songId) return;
       try {
         const sys = await fetchRenderSystems(songId, layout);
-        if (selectedIdRef.current === songId) setSystemsPayload(sys);
+        if (request === layoutSeq.current && selectedIdRef.current === songId) setSystemsPayload(checkSystems(score, sys));
       } catch {
         // keep the current layout on screen
       }
     },
-    []
+    [score]
   );
 
   const notify = useCallback((msg: string, kind: Toast["kind"] = "ok") => setToast({ msg, kind }), []);
 
+  const clearTransport = useCallback(() => {
+    setSeekRequest(null);
+    setPlayRequestSeq(0);
+    setScrollRequest(null);
+    setLoopRange(null);
+    setLoopPendingStart(null);
+    playbackClock.set(0);
+  }, []);
+
+  function openIngest() {
+    if (writing.current) return;
+    ++session.current;
+    setLoadingSong(false);
+    clearTransport();
+    setShowIngest(true);
+  }
+
   const loadSongDetails = useCallback(
     async (songId: string) => {
+      if (writing.current || !confirmDiscardDrafts()) return;
+      const ticket = ++session.current;
+      ++layoutSeq.current;
+      clearTransport();
       setLoadingSong(true);
-      setLoopRange(null);
-      setLoopPendingStart(null);
-      setEditingBarNum(null);
-      setDrafts({});
-      setFocusedBar(null);
-      setReviewPos(0);
-      playbackClock.set(0);
+      setStemsDialogOpen(false);
+      setShowIngest(false);
       try {
-        setInstrumentsReady(false);
-        const [sc, sys, wf, inst] = await Promise.all([
+        const [sc, sys] = await Promise.all([
           fetchScore(songId),
           fetchRenderSystems(songId, scoreLayoutRef.current),
-          fetchWaveform(songId),
-          fetchInstruments(songId).catch(() => ({ available: false })),
         ]);
-        setInstrumentsReady(inst.available);
+        if (ticket !== session.current) return;
+        checkSystems(sc, sys);
+        setSelectedId(songId);
         setScore(sc);
         setSystemsPayload(sys);
-        setWaveform(wf);
+        setWaveform(null);
+        setWaveformMissing(false);
+        setInstrumentsReady(false);
+        setRefreshNeeded(exportFailed(sc));
+        setPlaybackRate(1);
+        setEditingBarNum(null);
+        editRevision.current.clear();
+        setDrafts({});
+        setFocusedBar(null);
+        setReviewPos(0);
+        playbackClock.set(0);
+        void fetchWaveform(songId).then(wf => {
+          if (ticket === session.current) setWaveform(wf);
+        }).catch(() => {
+          if (ticket === session.current) setWaveformMissing(true);
+        });
+        void fetchInstruments(songId).then(inst => {
+          if (ticket === session.current) setInstrumentsReady(inst.available);
+        }).catch(() => undefined);
       } catch (err) {
-        notify(errMsg(err, "載入歌曲資料失敗"), "err");
+        if (ticket === session.current) notify(errMsg(err, "載入歌曲資料失敗"), "err");
       } finally {
-        setLoadingSong(false);
+        if (ticket === session.current) setLoadingSong(false);
       }
     },
-    [notify]
+    [notify, confirmDiscardDrafts, clearTransport]
   );
 
   const refreshLibrary = useCallback(
     async (preferId?: string) => {
+      const ticket = session.current;
       const [list, lib] = await Promise.all([fetchSongs(), fetchLibrary().catch(() => ({ song_order: [], playlists: [] }))]);
+      if (ticket !== session.current || writing.current) return;
       setSongs(list);
       setPlaylists(lib.playlists);
-      const target = preferId ?? selectedId ?? list[0]?.id ?? null;
+      const target = preferId ?? selectedIdRef.current ?? list[0]?.id ?? null;
       if (target && list.some((s) => s.id === target)) {
-        setSelectedId(target);
-        setShowIngest(false);
-        await loadSongDetails(target);
+        if (target === selectedIdRef.current) setShowIngest(false);
+        else await loadSongDetails(target);
       } else if (list.length === 0) {
         setSelectedId(null);
         setShowIngest(true);
       }
     },
-    [selectedId, loadSongDetails]
+    [loadSongDetails]
   );
 
   useEffect(() => {
@@ -451,28 +504,32 @@ export function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  const dirtyCount = Object.keys(drafts).length;
-
-  function confirmDiscardDrafts(): boolean {
-    return dirtyCount === 0 || window.confirm(`有 ${dirtyCount} 個小節的修改尚未儲存，確定要放棄嗎？`);
-  }
-
   async function handleSelectSong(id: string) {
-    if (id !== selectedId && !confirmDiscardDrafts()) return;
-    setShowIngest(false);
-    setSelectedId(id);
+    if (writing.current) return;
+    if (id === selectedId) {
+      if (loadingSong) {
+        ++session.current;
+        setLoadingSong(false);
+      }
+      setShowIngest(false);
+      return;
+    }
     await loadSongDetails(id);
   }
 
   async function handleDeleteSong(id: string, title: string) {
+    if (writing.current || loadingSong || (id === selectedId && !confirmDiscardDrafts())) return;
     if (!window.confirm(`確定要刪除《${title}》的所有分析檔與鼓譜嗎？`)) return;
     await deleteSong(id);
     const nextList = await fetchSongs();
     setSongs(nextList);
     setPlaylists((prev) => prev.map((pl) => ({ ...pl, song_ids: pl.song_ids.filter((sid) => sid !== id) })));
-    if (selectedId === id) {
+    if (selectedIdRef.current === id) {
       const nextId = nextList[0]?.id ?? null;
-      setSelectedId(nextId);
+      setSelectedId(null);
+      setScore(null);
+      setDrafts({});
+      dirtyRef.current = 0;
       if (nextId) {
         await loadSongDetails(nextId);
       } else {
@@ -674,8 +731,16 @@ export function App() {
   }
 
   const handleDraftChange = useCallback((updated: BarData) => {
-    setDrafts((prev) => ({ ...prev, [updated.bar]: updated }));
-  }, []);
+    const n = updated.bar;
+    editRevision.current.set(n, (editRevision.current.get(n) ?? 0) + 1);
+    // Undo during PUT is still an edit against the *next* baseline.
+    const clean = !pendingSave.current && JSON.stringify(updated) === JSON.stringify(barsByNum.get(n));
+    setDrafts(prev => {
+      const next = { ...prev, [n]: updated };
+      if (clean) delete next[n];
+      return next;
+    });
+  }, [barsByNum]);
 
   function handleEditorNavigate(delta: -1 | 1) {
     if (!score || editingBarNum === null) return;
@@ -684,24 +749,55 @@ export function App() {
   }
 
   async function handleSaveAll() {
-    if (!score || !selectedId || dirtyCount === 0) return;
+    if (!score || !selectedId || !dirtyCount || loadingSong || writing.current) return;
+    const nextBars = score.bars.map(b => drafts[b.bar] ?? b);
+    await persistScore(() => saveScore(selectedId, { ...score, bars: nextBars }, score), true);
+  }
+
+  async function persistScore(request: () => Promise<ScoreDocument>, editing: boolean) {
+    if (!selectedId || writing.current || loadingSong) return;
+    writing.current = true;
+    pendingSave.current = editing;
+    const submitted = new Map(editRevision.current);
+    function reconcile(base: ScoreDocument, committed: boolean) {
+      pendingSave.current = false;
+      const revisions = new Map(editRevision.current);
+      setDrafts(current => {
+        const remaining = { ...current };
+        for (const b of base.bars) {
+          const n = b.bar;
+          if (!remaining[n]) continue;
+          if ((committed && revisions.get(n) === submitted.get(n)) ||
+              JSON.stringify(remaining[n]) === JSON.stringify(b)) delete remaining[n];
+        }
+        return remaining;
+      });
+    }
+    ++layoutSeq.current;
     setSavingBars(true);
     try {
-      const nextBars = score.bars.map((b) => (drafts[b.bar] ? { ...drafts[b.bar], needs_review: false, review_reason: "" } : b));
-      const saved = await saveScore(selectedId, { ...score, bars: nextBars }, true);
-      const nextSys = await fetchRenderSystems(selectedId, scoreLayoutRef.current);
+      const saved = await request();
       setScore(saved);
-      setSystemsPayload(nextSys);
-      setSynthRev((r) => r + 1);
-      setDrafts({});
-      notify(
-        DEMO_MODE
-          ? `已套用 ${dirtyCount} 個小節修改並即時更新鼓聲（Demo 模式僅存於本次瀏覽器）`
-          : `已儲存 ${dirtyCount} 個小節，試聽音軌、MIDI 與 PDF 已更新`,
-      );
+      if (editing) reconcile(saved, true);
+      setSynthRev(r => r + 1);
+      setRefreshNeeded(exportFailed(saved));
+      try {
+        const sys = await fetchRenderSystems(selectedId, scoreLayoutRef.current);
+        setSystemsPayload(checkSystems(saved, sys));
+      } catch {
+        setSystemsPayload(null);
+        setRefreshNeeded(true);
+        notify("譜已儲存，重繪失敗，請重試。", "err");
+        return;
+      }
+      if (exportFailed(saved)) { clearTransport(); notify("譜已儲存，請重試匯出後再播放。", "err"); }
+      else notify(DEMO_MODE ? "修改已套用於本次瀏覽器" : "譜面與匯出已更新");
     } catch (err) {
-      notify(errMsg(err, "儲存失敗"), "err");
+      if (editing && score) reconcile(score, false);
+      notify(errMsg(err, editing ? "儲存失敗" : "重新匯出失敗"), "err");
     } finally {
+      pendingSave.current = false;
+      writing.current = false;
       setSavingBars(false);
     }
   }
@@ -769,7 +865,7 @@ export function App() {
   }
 
   async function handleUploadDrumTrack(file: File) {
-    if (!selectedId) return;
+    if (!selectedId || writing.current || loadingSong) return;
     if (!window.confirm(`用「${file.name}」重新採譜會覆蓋這首歌目前的鼓譜（包含手動修改與未儲存的小節）。確定繼續？`)) return;
     try {
       followDrumJob(await uploadDrumTrack(selectedId, file), selectedId);
@@ -779,7 +875,7 @@ export function App() {
   }
 
   async function handleRemoveDrumTrack() {
-    if (!selectedId) return;
+    if (!selectedId || writing.current || loadingSong) return;
     if (!window.confirm("改回 AI 分軌採譜？會重新產生鼓譜（覆蓋手動修改）。")) return;
     try {
       followDrumJob(await removeDrumTrack(selectedId), selectedId);
@@ -789,24 +885,27 @@ export function App() {
   }
 
   async function handleSwitchDrumKit(kitId: string) {
-    if (!selectedId || switchingKit) return;
-    if ((score?.meta.drum_kit || "black_pearl") === kitId) return;
+    if (!selectedId || !score || loadingSong || writing.current || refreshNeeded) return;
+    if ((score.meta.drum_kit || "black_pearl") === kitId) return;
+    writing.current = true;
     setSwitchingKit(true);
     try {
-      const updated = await switchSongDrumKit(selectedId, kitId);
-      setScore((prev) => (prev ? { ...prev, meta: updated.meta, exports: updated.exports } : updated));
+      ++layoutSeq.current;
+      setScore(await switchSongDrumKit(selectedId, kitId, score));
       setSynthRev((r) => r + 1);
       notify(`已切換為「${drumKits.find((k) => k.id === kitId)?.name ?? kitId}」鼓組音色`);
     } catch (err) {
+      setRefreshNeeded(true);
       notify(errMsg(err, "切換鼓組音色失敗"), "err");
     } finally {
+      writing.current = false;
       setSwitchingKit(false);
     }
   }
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!score || showIngest) return;
+      if (!score || showIngest || loadingSong) return;
       const tag = (document.activeElement?.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
@@ -851,7 +950,7 @@ export function App() {
       bar={editingBar}
       beatsPerBar={score.meta.beats_per_bar ?? 4}
       dirtyCount={dirtyCount}
-      saving={savingBars}
+      saving={savingBars || switchingKit}
       isMobile={isMobileUI}
       onChange={handleDraftChange}
       onNavigate={handleEditorNavigate}
@@ -881,7 +980,7 @@ export function App() {
         onUpdatePlaylistSongs={handleUpdatePlaylistSongs}
         onReorderSongs={handleReorderSongs}
         onNewSong={() => {
-          if (!DEMO_MODE) setShowIngest(true);
+          if (!DEMO_MODE) openIngest();
         }}
         onDelete={(id, title) => void handleDeleteSong(id, title)}
       />
@@ -917,7 +1016,7 @@ export function App() {
               {!DEMO_MODE && (
                 <button
                   type="button"
-                  onClick={() => setShowIngest((v) => !v)}
+                  onClick={() => showIngest ? setShowIngest(false) : openIngest()}
                   className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
                     showIngest ? "bg-slate-700 text-slate-100" : "bg-sky-500 text-slate-950 shadow shadow-sky-500/20"
                   }`}
@@ -1017,7 +1116,7 @@ export function App() {
                   {dirtyCount > 0 && (
                     <button
                       type="button"
-                      disabled={savingBars}
+                      disabled={savingBars || switchingKit}
                       onClick={() => void handleSaveAll()}
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                     >
@@ -1034,12 +1133,17 @@ export function App() {
                         onUpload={(file) => void handleUploadDrumTrack(file)}
                         onRemove={() => void handleRemoveDrumTrack()}
                       />
-                      <ExportMenu
+                      {refreshNeeded ? (
+                        <button type="button" disabled={savingBars} className="text-amber-300 text-xs"
+                          onClick={() => void persistScore(() => retryExport(selectedId, score), false)}>
+                          重試匯出與重繪
+                        </button>
+                      ) : <ExportMenu
                         songId={selectedId}
                         compact={isMobileUI}
                         stemsJob={stemsJob && stemsJob.project_id === selectedId ? stemsJob : null}
                         onOpenStems={() => setStemsDialogOpen(true)}
-                      />
+                      />}
                     </>
                   ) : (
                     <button
@@ -1054,6 +1158,9 @@ export function App() {
                 </div>
               </header>
 
+              {waveformMissing && (
+                <p role="status" className="text-xs text-amber-300">波形暫時無法載入，時間軸僅顯示段落。</p>
+              )}
               <StructureTimeline
                 score={score}
                 waveform={waveform}
@@ -1100,14 +1207,15 @@ export function App() {
           </div>
         )}
 
-        {showWorkbench && score && selectedId && (
+        {showWorkbench && score && selectedId && !exportFailed(score) && (
           <MultiTrackPlayer
+            key={selectedId + ":" + session.current}
             songId={selectedId}
             score={score}
             synthRev={synthRev}
             drumKits={drumKits}
             activeDrumKit={score.meta.drum_kit || "black_pearl"}
-            switchingKit={switchingKit}
+            switchingKit={switchingKit || savingBars || refreshNeeded}
             onSwitchDrumKit={(kitId) => void handleSwitchDrumKit(kitId)}
             loopRange={loopRange}
             loopPendingStart={loopPendingStart}
@@ -1127,7 +1235,7 @@ export function App() {
 
       {showWorkbench && isMobileUI && editorPanel}
 
-      {stemsDialogOpen && selectedId && (
+      {showWorkbench && stemsDialogOpen && selectedId && (
         <StemFilesDialog
           songId={selectedId}
           refreshKey={stemsListRev}

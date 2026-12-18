@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+from contextlib import contextmanager
 import json
 import math
 import re
@@ -17,7 +19,7 @@ from urllib.parse import quote
 
 import librosa
 import numpy as np
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile, Header, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -27,7 +29,7 @@ from app.api.jobs import ALLOWED_AUDIO_EXTS
 from app.pipeline.stems_pack import instruments_ready, pack_entries, render_metronome_wav
 from app.api.library_store import VALID_SONG_ID_RE, load_library_state, remove_song_from_library
 from app.models.score import BarData, ScoreDocument
-from app.pipeline.orchestrator import _find_source_audio, re_export_project, re_synth_project
+from app.pipeline.orchestrator import _find_source_audio, re_export_project, re_synth_project, write_score_atomic
 from app.pipeline.stage4_audio import is_valid_drum_kit, list_drum_kits
 from app.pipeline.stage5_pdf import render_score_systems_payload
 
@@ -154,39 +156,106 @@ async def get_drum_kits() -> list[dict[str, str]]:
 
 
 @router.get("/{song_id}", response_model=ScoreDocument)
-async def get_song(song_id: str) -> ScoreDocument:
-    project_dir = _safe_project_dir(song_id)
-    return _load_score(project_dir)
+def get_song(song_id: str, response: Response) -> ScoreDocument:
+    folder = _safe_project_dir(song_id)
+    if (folder / ".exports-pending").exists():
+        response.headers["X-Export-Status"] = "failed"
+    return _tag(response, song_id, _load_score(folder))
+
+
+def _require_exports(folder: Path) -> None:
+    if (folder / ".exports-pending").exists():
+        raise HTTPException(409, "譜面已更新，請重試匯出。")
+
+
+def _version(song_id: str, score: ScoreDocument) -> str:
+    payload = json.dumps([song_id, score.model_dump(mode="json")], sort_keys=True)
+    return '"' + hashlib.sha256(payload.encode()).hexdigest() + '"'
+
+
+def _tag(response: Response, song_id: str, score: ScoreDocument) -> ScoreDocument:
+    response.headers["ETag"] = _version(song_id, score)
+    response.headers["Cache-Control"] = "no-store"
+    return score
+
+
+@contextmanager
+def _locked_project(song_id: str, *, require_score: bool = True):
+    # macOS/Linux. Lock the directory, since the score inode is replaced.
+    import fcntl
+    import os
+
+    folder = _safe_project_dir(song_id, require_score)
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if song_id in job_manager.active_project_ids():
+            raise HTTPException(409, "歌曲有進行中的任務，請稍後重試。")
+        yield _safe_project_dir(song_id, require_score)
+    finally:
+        os.close(fd)
+
+
+def _check_version(song_id: str, score: ScoreDocument, token: str | None) -> None:
+    if not token:
+        raise HTTPException(428, "缺少譜面版本，請更新編輯器並重新載入。")
+    if token != _version(song_id, score):
+        raise HTTPException(412, "譜面版本已變更。請先保留修改，再重新載入比對。")
 
 
 @router.delete("/{song_id}")
-async def delete_song(song_id: str) -> dict[str, str]:
-    project_dir = _safe_project_dir(song_id, require_score=False)
-    shutil.rmtree(project_dir)
+def delete_song(song_id: str) -> dict[str, str]:
+    with _locked_project(song_id, require_score=False) as project_dir:
+        shutil.rmtree(project_dir)
     remove_song_from_library(song_id)
     return {"deleted": song_id}
 
 
 @router.put("/{song_id}/score", response_model=ScoreDocument)
-async def update_song_score(
+def update_song_score(
     song_id: str,
     score: ScoreDocument,
+    response: Response,
     reexport: bool = Query(True),
+    if_match: str | None = Header(None),
 ) -> ScoreDocument:
-    project_dir = _safe_project_dir(song_id)
-    score_path = project_dir / "score.json"
-    _log_corrections(project_dir, _load_score(project_dir), score)
-    score_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")
-    if reexport:
-        updated = await run_in_threadpool(re_export_project, project_dir)
-        return updated
-    return score
+    with _locked_project(song_id) as project_dir:
+        current = _load_score(project_dir)
+        _check_version(song_id, current, if_match)
+        def structure(doc: ScoreDocument):
+            return doc.model_dump(exclude={"bars"}), [
+                (b.bar, b.start_sec, b.end_sec, b.beat_times) for b in doc.bars
+            ]
+        if structure(current) != structure(score):
+            raise HTTPException(409, "歌曲或小節結構不符，未寫入。")
+        pending = project_dir / ".exports-pending"
+        pending.touch()
+        write_score_atomic(project_dir / "score.json", score)
+        response.headers["X-Export-Status"] = "failed"
+        try:
+            _log_corrections(project_dir, current, score)
+        except OSError:
+            logging.exception("Correction history unavailable after save")
+        if reexport:
+            try:
+                score = re_export_project(project_dir)
+                pending.unlink(missing_ok=True)
+                response.headers["X-Export-Status"] = "ready"
+            except Exception:
+                logging.exception("Export failed after score commit")
+                response.headers["X-Export-Status"] = "failed"
+                score = _load_score(project_dir)
+        return _tag(response, song_id, score)
 
 
 @router.post("/{song_id}/reexport", response_model=ScoreDocument)
-async def reexport_song(song_id: str) -> ScoreDocument:
-    project_dir = _safe_project_dir(song_id)
-    return await run_in_threadpool(re_export_project, project_dir)
+def reexport_song(song_id: str, response: Response, if_match: str | None = Header(None)) -> ScoreDocument:
+    with _locked_project(song_id) as folder:
+        if if_match is not None:
+            _check_version(song_id, _load_score(folder), if_match)
+        score = re_export_project(folder)
+        (folder / ".exports-pending").unlink(missing_ok=True)
+        return _tag(response, song_id, score)
 
 
 @router.post("/{song_id}/drum-track", response_model=JobState)
@@ -226,6 +295,7 @@ def _title_for_file(project_dir: Path, song_id: str) -> str:
 async def list_stem_files(song_id: str) -> dict:
     """Every WAV of the stem pack as a separate download (the metronome track is rendered on demand)."""
     project_dir = _safe_project_dir(song_id)
+    _require_exports(project_dir)
     await run_in_threadpool(render_metronome_wav, project_dir)
     files = [
         {"key": _stem_file_key(name), "name": name, "size": path.stat().st_size}
@@ -237,6 +307,7 @@ async def list_stem_files(song_id: str) -> dict:
 @router.get("/{song_id}/stems-files/{key}")
 async def download_stem_file(song_id: str, key: str) -> FileResponse:
     project_dir = _safe_project_dir(song_id)
+    _require_exports(project_dir)
     match = next(((p, n) for p, n in pack_entries(project_dir) if _stem_file_key(n) == key), None)
     if match is None:
         raise HTTPException(status_code=404, detail=f"找不到分軌：{key}")
@@ -250,6 +321,7 @@ async def download_stem_file(song_id: str, key: str) -> FileResponse:
 async def build_song_stems_pack(song_id: str) -> JobState:
     """Zip drums, drum parts, guitar, bass, vocals, piano, other, backing and the transcribed drums as WAV."""
     project_dir = _safe_project_dir(song_id)
+    _require_exports(project_dir)
     return job_manager.submit_stems_pack_job(song_id, _load_score(project_dir).meta.title)
 
 
@@ -262,17 +334,26 @@ async def detach_song_drum_track(song_id: str) -> JobState:
 
 
 @router.post("/{song_id}/kit", response_model=ScoreDocument)
-async def switch_song_drum_kit(song_id: str, payload: DrumKitUpdateRequest) -> ScoreDocument:
+def switch_song_drum_kit(song_id: str, payload: DrumKitUpdateRequest, response: Response, if_match: str | None = Header(None)) -> ScoreDocument:
     if not is_valid_drum_kit(payload.drum_kit):
         raise HTTPException(status_code=400, detail=f"不支援的鼓組音色：{payload.drum_kit}")
-    project_dir = _safe_project_dir(song_id)
-    return await run_in_threadpool(re_synth_project, project_dir, payload.drum_kit)
+    with _locked_project(song_id) as folder:
+        if if_match is not None:
+            _check_version(song_id, _load_score(folder), if_match)
+        _require_exports(folder)
+        pending = folder / ".exports-pending"
+        pending.touch()
+        score = re_synth_project(folder, payload.drum_kit)
+        pending.unlink(missing_ok=True)
+        return _tag(response, song_id, score)
 
 
 @router.get("/{song_id}/render-systems")
-async def get_render_systems(song_id: str, layout: Literal["bars", "two", "bar", "half"] = Query("bars")) -> dict:
+def get_render_systems(song_id: str, response: Response, layout: Literal["bars", "two", "bar", "half"] = Query("bars")) -> dict:
     project_dir = _safe_project_dir(song_id)
     score = _load_score(project_dir)
+    response.headers["X-Score-Version"] = _version(song_id, score)
+    response.headers["Cache-Control"] = "no-store"
     return render_score_systems_payload(score, layout)
 
 
@@ -490,6 +571,8 @@ async def stream_media_track(
     mix: Optional[str] = Query(None),
 ) -> FileResponse:
     project_dir = _safe_project_dir(song_id)
+    if track in {"synth", "compare_mix", "drums_ab", "backing_plus_drums", "custom_mix"}:
+        _require_exports(project_dir)
     exports_dir = project_dir / "exports"
     stems_dir = project_dir / "stems"
     headers: dict[str, str] = {}
@@ -556,6 +639,7 @@ async def download_export(
     download: int = Query(0),
 ) -> FileResponse:
     project_dir = _safe_project_dir(song_id)
+    _require_exports(project_dir)
     score = _load_score(project_dir)
     title_clean = re.sub(r'[\\/:*?"<>|]+', "_", score.meta.title).strip() or song_id
 
