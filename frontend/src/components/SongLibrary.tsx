@@ -35,6 +35,7 @@ interface SongLibraryProps {
   onReorderSongs: (songIds: string[]) => Promise<void>;
   onNewSong: () => void;
   onDelete: (id: string, title: string) => void;
+  demoMode?: boolean;
 }
 
 function fmtDur(sec: number): string {
@@ -61,6 +62,7 @@ export function SongLibrary({
   onReorderSongs,
   onNewSong,
   onDelete,
+  demoMode = false,
 }: SongLibraryProps) {
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
@@ -164,7 +166,14 @@ export function SongLibrary({
             <Music2 className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-bold text-white tracking-wide truncate">DrumForge AI</div>
+            <div className="text-sm font-bold text-white tracking-wide truncate flex items-center gap-1.5">
+              <span>DrumForge AI</span>
+              {demoMode && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/50 text-[10px] font-bold shrink-0">
+                  DEMO
+                </span>
+              )}
+            </div>
             <div className="text-[11px] text-slate-400 truncate">爵士鼓採譜與分軌工作台</div>
           </div>
         </div>
@@ -180,23 +189,25 @@ export function SongLibrary({
         )}
       </div>
 
-      <div className="p-3 border-b border-slate-800/80">
-        <button
-          type="button"
-          onClick={() => {
-            onNewSong();
-            onClose?.();
-          }}
-          className={`w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-semibold transition cursor-pointer ${
-            showIngest
-              ? "bg-sky-500 text-slate-950 shadow-md shadow-sky-500/25"
-              : "bg-sky-500/15 text-sky-300 border border-sky-500/40 hover:bg-sky-500/25"
-          }`}
-        >
-          <Plus className="w-4 h-4" />
-          新增歌曲（上傳 / 貼連結）
-        </button>
-      </div>
+      {!demoMode && (
+        <div className="p-3 border-b border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => {
+              onNewSong();
+              onClose?.();
+            }}
+            className={`w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-semibold transition cursor-pointer ${
+              showIngest
+                ? "bg-sky-500 text-slate-950 shadow-md shadow-sky-500/25"
+                : "bg-sky-500/15 text-sky-300 border border-sky-500/40 hover:bg-sky-500/25"
+            }`}
+          >
+            <Plus className="w-4 h-4" />
+            新增歌曲（上傳 / 貼連結）
+          </button>
+        </div>
+      )}
 
       {/* Playlist / Grouping Pills */}
       <div className="px-3 pt-2.5 pb-2 border-b border-slate-800/80 space-y-2">
@@ -596,7 +607,7 @@ export function SongLibrary({
                         >
                           <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                         </button>
-                      ) : (
+                      ) : !demoMode ? (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -608,7 +619,7 @@ export function SongLibrary({
                         >
                           <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   )}
                 </div>

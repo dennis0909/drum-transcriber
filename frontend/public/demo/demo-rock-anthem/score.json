@@ -1,0 +1,3547 @@
+{
+  "schema_version": "1.0",
+  "meta": {
+    "title": "Demo · Classic Rock Anthem",
+    "source_file": "demo_synthesized.wav",
+    "duration_sec": 46.452,
+    "time_signature": "4/4",
+    "beats_per_bar": 4,
+    "primary_bpm": 124.0,
+    "double_time_bpm": 248.0,
+    "bpm_range": [
+      124.0,
+      124.0
+    ],
+    "total_bars": 24,
+    "active_drum_bars": 22,
+    "anacrusis_beats": 0,
+    "drum_kit": "black_pearl",
+    "models_used": {
+      "drum_source": "Browser Synth Demo (24 Bars)",
+      "pipeline_rev": "demo-static-v1"
+    }
+  },
+  "beats": [
+    {
+      "bar": 1,
+      "beat": 1,
+      "time_sec": 0.0,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 1,
+      "beat": 2,
+      "time_sec": 0.4839,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 1,
+      "beat": 3,
+      "time_sec": 0.9677,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 1,
+      "beat": 4,
+      "time_sec": 1.4516,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 2,
+      "beat": 1,
+      "time_sec": 1.9355,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 2,
+      "beat": 2,
+      "time_sec": 2.4194,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 2,
+      "beat": 3,
+      "time_sec": 2.9032,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 2,
+      "beat": 4,
+      "time_sec": 3.3871,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 3,
+      "beat": 1,
+      "time_sec": 3.871,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 3,
+      "beat": 2,
+      "time_sec": 4.3549,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 3,
+      "beat": 3,
+      "time_sec": 4.8387,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 3,
+      "beat": 4,
+      "time_sec": 5.3226,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 4,
+      "beat": 1,
+      "time_sec": 5.8065,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 4,
+      "beat": 2,
+      "time_sec": 6.2904,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 4,
+      "beat": 3,
+      "time_sec": 6.7742,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 4,
+      "beat": 4,
+      "time_sec": 7.2581,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 5,
+      "beat": 1,
+      "time_sec": 7.7419,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 5,
+      "beat": 2,
+      "time_sec": 8.2258,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 5,
+      "beat": 3,
+      "time_sec": 8.7096,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 5,
+      "beat": 4,
+      "time_sec": 9.1935,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 6,
+      "beat": 1,
+      "time_sec": 9.6774,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 6,
+      "beat": 2,
+      "time_sec": 10.1613,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 6,
+      "beat": 3,
+      "time_sec": 10.6451,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 6,
+      "beat": 4,
+      "time_sec": 11.129,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 7,
+      "beat": 1,
+      "time_sec": 11.6129,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 7,
+      "beat": 2,
+      "time_sec": 12.0968,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 7,
+      "beat": 3,
+      "time_sec": 12.5806,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 7,
+      "beat": 4,
+      "time_sec": 13.0645,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 8,
+      "beat": 1,
+      "time_sec": 13.5484,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 8,
+      "beat": 2,
+      "time_sec": 14.0323,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 8,
+      "beat": 3,
+      "time_sec": 14.5161,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 8,
+      "beat": 4,
+      "time_sec": 15.0,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 9,
+      "beat": 1,
+      "time_sec": 15.4839,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 9,
+      "beat": 2,
+      "time_sec": 15.9678,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 9,
+      "beat": 3,
+      "time_sec": 16.4516,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 9,
+      "beat": 4,
+      "time_sec": 16.9355,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 10,
+      "beat": 1,
+      "time_sec": 17.4194,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 10,
+      "beat": 2,
+      "time_sec": 17.9033,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 10,
+      "beat": 3,
+      "time_sec": 18.3871,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 10,
+      "beat": 4,
+      "time_sec": 18.871,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 11,
+      "beat": 1,
+      "time_sec": 19.3548,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 11,
+      "beat": 2,
+      "time_sec": 19.8387,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 11,
+      "beat": 3,
+      "time_sec": 20.3225,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 11,
+      "beat": 4,
+      "time_sec": 20.8064,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 12,
+      "beat": 1,
+      "time_sec": 21.2903,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 12,
+      "beat": 2,
+      "time_sec": 21.7742,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 12,
+      "beat": 3,
+      "time_sec": 22.258,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 12,
+      "beat": 4,
+      "time_sec": 22.7419,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 13,
+      "beat": 1,
+      "time_sec": 23.2258,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 13,
+      "beat": 2,
+      "time_sec": 23.7097,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 13,
+      "beat": 3,
+      "time_sec": 24.1935,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 13,
+      "beat": 4,
+      "time_sec": 24.6774,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 14,
+      "beat": 1,
+      "time_sec": 25.1613,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 14,
+      "beat": 2,
+      "time_sec": 25.6452,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 14,
+      "beat": 3,
+      "time_sec": 26.129,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 14,
+      "beat": 4,
+      "time_sec": 26.6129,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 15,
+      "beat": 1,
+      "time_sec": 27.0968,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 15,
+      "beat": 2,
+      "time_sec": 27.5807,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 15,
+      "beat": 3,
+      "time_sec": 28.0645,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 15,
+      "beat": 4,
+      "time_sec": 28.5484,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 16,
+      "beat": 1,
+      "time_sec": 29.0323,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 16,
+      "beat": 2,
+      "time_sec": 29.5162,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 16,
+      "beat": 3,
+      "time_sec": 30.0,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 16,
+      "beat": 4,
+      "time_sec": 30.4839,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 17,
+      "beat": 1,
+      "time_sec": 30.9677,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 17,
+      "beat": 2,
+      "time_sec": 31.4516,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 17,
+      "beat": 3,
+      "time_sec": 31.9354,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 17,
+      "beat": 4,
+      "time_sec": 32.4193,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 18,
+      "beat": 1,
+      "time_sec": 32.9032,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 18,
+      "beat": 2,
+      "time_sec": 33.3871,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 18,
+      "beat": 3,
+      "time_sec": 33.8709,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 18,
+      "beat": 4,
+      "time_sec": 34.3548,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 19,
+      "beat": 1,
+      "time_sec": 34.8387,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 19,
+      "beat": 2,
+      "time_sec": 35.3226,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 19,
+      "beat": 3,
+      "time_sec": 35.8064,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 19,
+      "beat": 4,
+      "time_sec": 36.2903,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 20,
+      "beat": 1,
+      "time_sec": 36.7742,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 20,
+      "beat": 2,
+      "time_sec": 37.2581,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 20,
+      "beat": 3,
+      "time_sec": 37.7419,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 20,
+      "beat": 4,
+      "time_sec": 38.2258,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 21,
+      "beat": 1,
+      "time_sec": 38.7097,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 21,
+      "beat": 2,
+      "time_sec": 39.1936,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 21,
+      "beat": 3,
+      "time_sec": 39.6774,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 21,
+      "beat": 4,
+      "time_sec": 40.1613,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 22,
+      "beat": 1,
+      "time_sec": 40.6452,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 22,
+      "beat": 2,
+      "time_sec": 41.1291,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 22,
+      "beat": 3,
+      "time_sec": 41.6129,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 22,
+      "beat": 4,
+      "time_sec": 42.0968,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 23,
+      "beat": 1,
+      "time_sec": 42.5806,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 23,
+      "beat": 2,
+      "time_sec": 43.0645,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 23,
+      "beat": 3,
+      "time_sec": 43.5483,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 23,
+      "beat": 4,
+      "time_sec": 44.0322,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 24,
+      "beat": 1,
+      "time_sec": 44.5161,
+      "is_downbeat": true,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 24,
+      "beat": 2,
+      "time_sec": 45.0,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 24,
+      "beat": 3,
+      "time_sec": 45.4838,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    },
+    {
+      "bar": 24,
+      "beat": 4,
+      "time_sec": 45.9677,
+      "is_downbeat": false,
+      "local_bpm": 124.0
+    }
+  ],
+  "sections": [
+    {
+      "id": "sec_1_intro_t",
+      "code": "Intro",
+      "name": "前奏 (無鼓)",
+      "start_bar": 1,
+      "end_bar": 2,
+      "start_sec": 0.0,
+      "end_sec": 3.871,
+      "avg_bpm": 124.0,
+      "feel": "tacet",
+      "dynamics": "p",
+      "primary_cymbal": "Tacet (無鼓)",
+      "note": "前奏吉他鋪陳（示範無鼓段）"
+    },
+    {
+      "id": "sec_2_intro",
+      "code": "Intro",
+      "name": "前奏",
+      "start_bar": 3,
+      "end_bar": 4,
+      "start_sec": 3.871,
+      "end_sec": 7.742,
+      "avg_bpm": 124.0,
+      "feel": "standard",
+      "dynamics": "mp → f",
+      "primary_cymbal": "Tom / Crash",
+      "note": "軍鼓桶鼓漸強進拍"
+    },
+    {
+      "id": "sec_3_v1a",
+      "code": "Verse 1A",
+      "name": "主歌 1A",
+      "start_bar": 5,
+      "end_bar": 8,
+      "start_sec": 7.742,
+      "end_sec": 15.484,
+      "avg_bpm": 124.0,
+      "feel": "standard",
+      "dynamics": "mf",
+      "primary_cymbal": "Closed HH",
+      "note": "穩健搖滾 8 分 Hi-Hat + 鬼音"
+    },
+    {
+      "id": "sec_4_v1b",
+      "code": "Verse 1B",
+      "name": "主歌 1B",
+      "start_bar": 9,
+      "end_bar": 12,
+      "start_sec": 15.484,
+      "end_sec": 23.226,
+      "avg_bpm": 124.0,
+      "feel": "standard",
+      "dynamics": "f",
+      "primary_cymbal": "Open HH",
+      "note": "開鈸推高能量 + 12 小節過門"
+    },
+    {
+      "id": "sec_5_ch1",
+      "code": "Chorus 1",
+      "name": "副歌 1",
+      "start_bar": 13,
+      "end_bar": 16,
+      "start_sec": 23.226,
+      "end_sec": 30.968,
+      "avg_bpm": 124.0,
+      "feel": "standard",
+      "dynamics": "ff",
+      "primary_cymbal": "Crash + Ride Bell",
+      "note": "Ride 鈸面／鈸心切分"
+    },
+    {
+      "id": "sec_6_br1",
+      "code": "Bridge",
+      "name": "橋段 · Half-Time",
+      "start_bar": 17,
+      "end_bar": 20,
+      "start_sec": 30.968,
+      "end_sec": 38.71,
+      "avg_bpm": 124.0,
+      "feel": "half_time",
+      "dynamics": "f",
+      "primary_cymbal": "Ride + Crash",
+      "note": "Half-Time 半拍感（重拍在第 3 拍）"
+    },
+    {
+      "id": "sec_7_out",
+      "code": "Outro",
+      "name": "尾奏",
+      "start_bar": 21,
+      "end_bar": 24,
+      "start_sec": 38.71,
+      "end_sec": 46.452,
+      "avg_bpm": 124.0,
+      "feel": "standard",
+      "dynamics": "fff",
+      "primary_cymbal": "Crash Roll",
+      "note": "大鈸滾奏與齊奏收尾"
+    }
+  ],
+  "bars": [
+    {
+      "bar": 1,
+      "start_sec": 0.0,
+      "end_sec": 1.9355,
+      "beat_times": [
+        0.0,
+        0.4839,
+        0.9677,
+        1.4516
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": true,
+      "feel": "tacet",
+      "dynamics": "p",
+      "confidence": 1.0,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Intro"
+    },
+    {
+      "bar": 2,
+      "start_sec": 1.9355,
+      "end_sec": 3.871,
+      "beat_times": [
+        1.9355,
+        2.4194,
+        2.9032,
+        3.3871
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": true,
+      "feel": "tacet",
+      "dynamics": "p",
+      "confidence": 1.0,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Intro"
+    },
+    {
+      "bar": 3,
+      "start_sec": 3.871,
+      "end_sec": 5.8065,
+      "beat_times": [
+        3.871,
+        4.3549,
+        4.8387,
+        5.3226
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "mp",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "BD",
+            "vel": 104,
+            "time_sec": 3.871,
+            "confidence": 0.96
+          },
+          {
+            "v": "FT",
+            "vel": 96,
+            "time_sec": 3.871,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "SD",
+            "vel": 106,
+            "time_sec": 4.3549,
+            "confidence": 0.96
+          },
+          {
+            "v": "FT",
+            "vel": 98,
+            "time_sec": 4.3549,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "BD",
+            "vel": 108,
+            "time_sec": 4.8387,
+            "confidence": 0.96
+          },
+          {
+            "v": "FT",
+            "vel": 102,
+            "time_sec": 4.8387,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "SD",
+            "vel": 112,
+            "time_sec": 5.3226,
+            "confidence": 0.96
+          },
+          {
+            "v": "T2",
+            "vel": 104,
+            "time_sec": 5.3226,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "SD",
+            "vel": 114,
+            "time_sec": 5.5645,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Intro"
+    },
+    {
+      "bar": 4,
+      "start_sec": 5.8065,
+      "end_sec": 7.7419,
+      "beat_times": [
+        5.8065,
+        6.2904,
+        6.7742,
+        7.2581
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "f",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "CR",
+            "vel": 120,
+            "time_sec": 5.8065,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 5.8065,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "SD",
+            "vel": 116,
+            "time_sec": 6.2904,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "T1",
+            "vel": 112,
+            "time_sec": 6.7742,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "T2",
+            "vel": 114,
+            "time_sec": 7.0162,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "FT",
+            "vel": 116,
+            "time_sec": 7.2581,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 118,
+            "time_sec": 7.2581,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "FT",
+            "vel": 118,
+            "time_sec": 7.5,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 7.5,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "鼓組進拍過門",
+      "section_code": "Intro"
+    },
+    {
+      "bar": 5,
+      "start_sec": 7.7419,
+      "end_sec": 9.6774,
+      "beat_times": [
+        7.7419,
+        8.2258,
+        8.7096,
+        9.1935
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "mf",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "CR",
+            "vel": 118,
+            "time_sec": 7.7419,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 7.7419,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 7.9838,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 8.2258,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 116,
+            "time_sec": 8.2258,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 8.4677,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "SG",
+            "vel": 42,
+            "time_sec": 8.5887,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 8.7096,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 114,
+            "time_sec": 8.7096,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 8.9516,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 108,
+            "time_sec": 8.9516,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 9.1935,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 118,
+            "time_sec": 9.1935,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 9.4354,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Verse 1A"
+    },
+    {
+      "bar": 6,
+      "start_sec": 9.6774,
+      "end_sec": 11.6129,
+      "beat_times": [
+        9.6774,
+        10.1613,
+        10.6451,
+        11.129
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "mf",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 9.6774,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 9.6774,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 9.9193,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 10.1613,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 116,
+            "time_sec": 10.1613,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 10.4032,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "SG",
+            "vel": 42,
+            "time_sec": 10.5242,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 10.6451,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 114,
+            "time_sec": 10.6451,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 10.8871,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 108,
+            "time_sec": 10.8871,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 11.129,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 118,
+            "time_sec": 11.129,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 11.3709,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Verse 1A"
+    },
+    {
+      "bar": 7,
+      "start_sec": 11.6129,
+      "end_sec": 13.5484,
+      "beat_times": [
+        11.6129,
+        12.0968,
+        12.5806,
+        13.0645
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "mf",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 11.6129,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 11.6129,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 11.8548,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 12.0968,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 116,
+            "time_sec": 12.0968,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 12.3387,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "SG",
+            "vel": 42,
+            "time_sec": 12.4597,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 12.5806,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 114,
+            "time_sec": 12.5806,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 12.8226,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 108,
+            "time_sec": 12.8226,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 13.0645,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 118,
+            "time_sec": 13.0645,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 13.3064,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Verse 1A"
+    },
+    {
+      "bar": 8,
+      "start_sec": 13.5484,
+      "end_sec": 15.4839,
+      "beat_times": [
+        13.5484,
+        14.0323,
+        14.5161,
+        15.0
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "mf",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 13.5484,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 13.5484,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 13.7903,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 14.0323,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 116,
+            "time_sec": 14.0323,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 14.2742,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "SG",
+            "vel": 42,
+            "time_sec": 14.3952,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 14.5161,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 114,
+            "time_sec": 14.5161,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 14.7581,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 108,
+            "time_sec": 14.7581,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HH",
+            "vel": 92,
+            "time_sec": 15.0,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 118,
+            "time_sec": 15.0,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 15.2419,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Verse 1A"
+    },
+    {
+      "bar": 9,
+      "start_sec": 15.4839,
+      "end_sec": 17.4194,
+      "beat_times": [
+        15.4839,
+        15.9678,
+        16.4516,
+        16.9355
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "f",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "CR",
+            "vel": 118,
+            "time_sec": 15.4839,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 15.4839,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 15.7258,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 15.9678,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 116,
+            "time_sec": 15.9678,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 16.2097,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "SG",
+            "vel": 42,
+            "time_sec": 16.3307,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 16.4516,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 114,
+            "time_sec": 16.4516,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 16.6936,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 108,
+            "time_sec": 16.6936,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 16.9355,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 118,
+            "time_sec": 16.9355,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 17.1774,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Verse 1B"
+    },
+    {
+      "bar": 10,
+      "start_sec": 17.4194,
+      "end_sec": 19.3548,
+      "beat_times": [
+        17.4194,
+        17.9033,
+        18.3871,
+        18.871
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "f",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 17.4194,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 17.4194,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 17.6613,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 17.9033,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 116,
+            "time_sec": 17.9033,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 18.1452,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "SG",
+            "vel": 42,
+            "time_sec": 18.2662,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 18.3871,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 114,
+            "time_sec": 18.3871,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 18.6291,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 108,
+            "time_sec": 18.6291,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 18.871,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 118,
+            "time_sec": 18.871,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 19.1129,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Verse 1B"
+    },
+    {
+      "bar": 11,
+      "start_sec": 19.3548,
+      "end_sec": 21.2903,
+      "beat_times": [
+        19.3548,
+        19.8387,
+        20.3225,
+        20.8064
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "f",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 19.3548,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 19.3548,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 19.5967,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 19.8387,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 116,
+            "time_sec": 19.8387,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 20.0806,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "SG",
+            "vel": 42,
+            "time_sec": 20.2016,
+            "confidence": 0.96
+          }
+        ],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 20.3225,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 114,
+            "time_sec": 20.3225,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 20.5645,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 108,
+            "time_sec": 20.5645,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 20.8064,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 118,
+            "time_sec": 20.8064,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "HO",
+            "vel": 92,
+            "time_sec": 21.0483,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Verse 1B"
+    },
+    {
+      "bar": 12,
+      "start_sec": 21.2903,
+      "end_sec": 23.2258,
+      "beat_times": [
+        21.2903,
+        21.7742,
+        22.258,
+        22.7419
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "f",
+      "confidence": 0.68,
+      "needs_review": true,
+      "review_reason": "過門桶鼓密集",
+      "grid_16": [
+        [
+          {
+            "v": "HO",
+            "vel": 102,
+            "time_sec": 21.2903,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 116,
+            "time_sec": 21.2903,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "SR",
+            "vel": 120,
+            "time_sec": 21.7742,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "T1",
+            "vel": 110,
+            "time_sec": 22.0161,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "T1",
+            "vel": 114,
+            "time_sec": 22.258,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 22.258,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "T2",
+            "vel": 116,
+            "time_sec": 22.5,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "FT",
+            "vel": 118,
+            "time_sec": 22.7419,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 116,
+            "time_sec": 22.7419,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "FT",
+            "vel": 120,
+            "time_sec": 22.9838,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 116,
+            "time_sec": 22.9838,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "進副歌過門",
+      "section_code": "Verse 1B"
+    },
+    {
+      "bar": 13,
+      "start_sec": 23.2258,
+      "end_sec": 25.1613,
+      "beat_times": [
+        23.2258,
+        23.7097,
+        24.1935,
+        24.6774
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "ff",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "CR",
+            "vel": 120,
+            "time_sec": 23.2258,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 23.2258,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 23.4677,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 102,
+            "time_sec": 23.7097,
+            "confidence": 0.96
+          },
+          {
+            "v": "SR",
+            "vel": 122,
+            "time_sec": 23.7097,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 23.9516,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 23.9516,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 24.1935,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 24.1935,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 24.4355,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 102,
+            "time_sec": 24.6774,
+            "confidence": 0.96
+          },
+          {
+            "v": "SR",
+            "vel": 120,
+            "time_sec": 24.6774,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 24.9193,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 114,
+            "time_sec": 24.9193,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Chorus 1"
+    },
+    {
+      "bar": 14,
+      "start_sec": 25.1613,
+      "end_sec": 27.0968,
+      "beat_times": [
+        25.1613,
+        25.6452,
+        26.129,
+        26.6129
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "ff",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 25.1613,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 25.1613,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 25.4032,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 102,
+            "time_sec": 25.6452,
+            "confidence": 0.96
+          },
+          {
+            "v": "SR",
+            "vel": 122,
+            "time_sec": 25.6452,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 25.8871,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 25.8871,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 26.129,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 26.129,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 26.371,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 102,
+            "time_sec": 26.6129,
+            "confidence": 0.96
+          },
+          {
+            "v": "SR",
+            "vel": 120,
+            "time_sec": 26.6129,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 26.8548,
+            "confidence": 0.96
+          },
+          {
+            "v": "CR2",
+            "vel": 114,
+            "time_sec": 26.8548,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 26.8548,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Chorus 1"
+    },
+    {
+      "bar": 15,
+      "start_sec": 27.0968,
+      "end_sec": 29.0323,
+      "beat_times": [
+        27.0968,
+        27.5807,
+        28.0645,
+        28.5484
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "ff",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 27.0968,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 27.0968,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 27.3387,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 102,
+            "time_sec": 27.5807,
+            "confidence": 0.96
+          },
+          {
+            "v": "SR",
+            "vel": 122,
+            "time_sec": 27.5807,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 27.8226,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 27.8226,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 28.0645,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 28.0645,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 28.3065,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 102,
+            "time_sec": 28.5484,
+            "confidence": 0.96
+          },
+          {
+            "v": "SR",
+            "vel": 120,
+            "time_sec": 28.5484,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 28.7903,
+            "confidence": 0.96
+          },
+          {
+            "v": "CR2",
+            "vel": 114,
+            "time_sec": 28.7903,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 28.7903,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Chorus 1"
+    },
+    {
+      "bar": 16,
+      "start_sec": 29.0323,
+      "end_sec": 30.9677,
+      "beat_times": [
+        29.0323,
+        29.5162,
+        30.0,
+        30.4839
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "ff",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "CR",
+            "vel": 122,
+            "time_sec": 29.0323,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 29.0323,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "SR",
+            "vel": 122,
+            "time_sec": 29.5162,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "T1",
+            "vel": 112,
+            "time_sec": 30.0,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 116,
+            "time_sec": 30.0,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "T2",
+            "vel": 115,
+            "time_sec": 30.242,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "FT",
+            "vel": 118,
+            "time_sec": 30.4839,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "SD",
+            "vel": 122,
+            "time_sec": 30.7258,
+            "confidence": 0.96
+          },
+          {
+            "v": "CR2",
+            "vel": 118,
+            "time_sec": 30.7258,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "轉入 Half-Time",
+      "section_code": "Chorus 1"
+    },
+    {
+      "bar": 17,
+      "start_sec": 30.9677,
+      "end_sec": 32.9032,
+      "beat_times": [
+        30.9677,
+        31.4516,
+        31.9354,
+        32.4193
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "half_time",
+      "dynamics": "f",
+      "confidence": 0.94,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "CR",
+            "vel": 118,
+            "time_sec": 30.9677,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 30.9677,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 31.2096,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 104,
+            "time_sec": 31.4516,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 31.6935,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 31.6935,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "SR",
+            "vel": 124,
+            "time_sec": 31.9354,
+            "confidence": 0.96
+          },
+          {
+            "v": "CR2",
+            "vel": 116,
+            "time_sec": 31.9354,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "SG",
+            "vel": 52,
+            "time_sec": 32.1774,
+            "confidence": 0.96
+          },
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 32.1774,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 106,
+            "time_sec": 32.4193,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "BD",
+            "vel": 116,
+            "time_sec": 32.6612,
+            "confidence": 0.96
+          },
+          {
+            "v": "RD",
+            "vel": 98,
+            "time_sec": 32.6612,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Bridge"
+    },
+    {
+      "bar": 18,
+      "start_sec": 32.9032,
+      "end_sec": 34.8387,
+      "beat_times": [
+        32.9032,
+        33.3871,
+        33.8709,
+        34.3548
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "half_time",
+      "dynamics": "f",
+      "confidence": 0.94,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "RD",
+            "vel": 118,
+            "time_sec": 32.9032,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 32.9032,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 33.1451,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 104,
+            "time_sec": 33.3871,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 33.629,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 33.629,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "SR",
+            "vel": 124,
+            "time_sec": 33.8709,
+            "confidence": 0.96
+          },
+          {
+            "v": "RD",
+            "vel": 116,
+            "time_sec": 33.8709,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "SG",
+            "vel": 52,
+            "time_sec": 34.1129,
+            "confidence": 0.96
+          },
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 34.1129,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 106,
+            "time_sec": 34.3548,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "BD",
+            "vel": 116,
+            "time_sec": 34.5967,
+            "confidence": 0.96
+          },
+          {
+            "v": "RD",
+            "vel": 98,
+            "time_sec": 34.5967,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Bridge"
+    },
+    {
+      "bar": 19,
+      "start_sec": 34.8387,
+      "end_sec": 36.7742,
+      "beat_times": [
+        34.8387,
+        35.3226,
+        35.8064,
+        36.2903
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "half_time",
+      "dynamics": "f",
+      "confidence": 0.66,
+      "needs_review": true,
+      "review_reason": "Half-Time 鈸面動態",
+      "grid_16": [
+        [
+          {
+            "v": "RD",
+            "vel": 118,
+            "time_sec": 34.8387,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 34.8387,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 35.0806,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 104,
+            "time_sec": 35.3226,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 35.5645,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 35.5645,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "SR",
+            "vel": 124,
+            "time_sec": 35.8064,
+            "confidence": 0.96
+          },
+          {
+            "v": "RD",
+            "vel": 116,
+            "time_sec": 35.8064,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "SG",
+            "vel": 52,
+            "time_sec": 36.0484,
+            "confidence": 0.96
+          },
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 36.0484,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 106,
+            "time_sec": 36.2903,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "BD",
+            "vel": 116,
+            "time_sec": 36.5322,
+            "confidence": 0.96
+          },
+          {
+            "v": "RD",
+            "vel": 98,
+            "time_sec": 36.5322,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Bridge"
+    },
+    {
+      "bar": 20,
+      "start_sec": 36.7742,
+      "end_sec": 38.7097,
+      "beat_times": [
+        36.7742,
+        37.2581,
+        37.7419,
+        38.2258
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "half_time",
+      "dynamics": "f",
+      "confidence": 0.94,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "RD",
+            "vel": 118,
+            "time_sec": 36.7742,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 36.7742,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 37.0161,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 104,
+            "time_sec": 37.2581,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 37.5,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 37.5,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "SR",
+            "vel": 124,
+            "time_sec": 37.7419,
+            "confidence": 0.96
+          },
+          {
+            "v": "RD",
+            "vel": 116,
+            "time_sec": 37.7419,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "SG",
+            "vel": 52,
+            "time_sec": 37.9839,
+            "confidence": 0.96
+          },
+          {
+            "v": "RD",
+            "vel": 96,
+            "time_sec": 37.9839,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 106,
+            "time_sec": 38.2258,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "SD",
+            "vel": 118,
+            "time_sec": 38.4677,
+            "confidence": 0.96
+          },
+          {
+            "v": "FT",
+            "vel": 116,
+            "time_sec": 38.4677,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 116,
+            "time_sec": 38.4677,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Bridge"
+    },
+    {
+      "bar": 21,
+      "start_sec": 38.7097,
+      "end_sec": 40.6452,
+      "beat_times": [
+        38.7097,
+        39.1936,
+        39.6774,
+        40.1613
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "fff",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "CR",
+            "vel": 120,
+            "time_sec": 38.7097,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 38.7097,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 38.9516,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 102,
+            "time_sec": 39.1936,
+            "confidence": 0.96
+          },
+          {
+            "v": "SR",
+            "vel": 122,
+            "time_sec": 39.1936,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 39.4355,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 39.4355,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 39.6774,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 39.6774,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 39.9194,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 102,
+            "time_sec": 40.1613,
+            "confidence": 0.96
+          },
+          {
+            "v": "SR",
+            "vel": 120,
+            "time_sec": 40.1613,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 40.4032,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 114,
+            "time_sec": 40.4032,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Outro"
+    },
+    {
+      "bar": 22,
+      "start_sec": 40.6452,
+      "end_sec": 42.5806,
+      "beat_times": [
+        40.6452,
+        41.1291,
+        41.6129,
+        42.0968
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "fff",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "CR",
+            "vel": 120,
+            "time_sec": 40.6452,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 40.6452,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 40.8871,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 102,
+            "time_sec": 41.1291,
+            "confidence": 0.96
+          },
+          {
+            "v": "SR",
+            "vel": 122,
+            "time_sec": 41.1291,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 41.371,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 112,
+            "time_sec": 41.371,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 41.6129,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 41.6129,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 41.8549,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RB",
+            "vel": 102,
+            "time_sec": 42.0968,
+            "confidence": 0.96
+          },
+          {
+            "v": "SR",
+            "vel": 120,
+            "time_sec": 42.0968,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "RD",
+            "vel": 102,
+            "time_sec": 42.3387,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 114,
+            "time_sec": 42.3387,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Outro"
+    },
+    {
+      "bar": 23,
+      "start_sec": 42.5806,
+      "end_sec": 44.5161,
+      "beat_times": [
+        42.5806,
+        43.0645,
+        43.5483,
+        44.0322
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "fff",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "CR",
+            "vel": 122,
+            "time_sec": 42.5806,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 42.5806,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "SR",
+            "vel": 124,
+            "time_sec": 43.0645,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "RC",
+            "vel": 95,
+            "time_sec": 43.5483,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 118,
+            "time_sec": 43.5483,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "SD",
+            "vel": 116,
+            "time_sec": 44.0322,
+            "confidence": 0.96
+          },
+          {
+            "v": "FT",
+            "vel": 116,
+            "time_sec": 44.0322,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [
+          {
+            "v": "BD",
+            "vel": 120,
+            "time_sec": 44.2741,
+            "confidence": 0.96
+          },
+          {
+            "v": "SD",
+            "vel": 120,
+            "time_sec": 44.2741,
+            "confidence": 0.96
+          }
+        ],
+        []
+      ],
+      "tuplets": [],
+      "cue": "鈸滾奏收尾",
+      "section_code": "Outro"
+    },
+    {
+      "bar": 24,
+      "start_sec": 44.5161,
+      "end_sec": 46.4516,
+      "beat_times": [
+        44.5161,
+        45.0,
+        45.4838,
+        45.9677
+      ],
+      "local_bpm": 124.0,
+      "is_tacet": false,
+      "feel": "standard",
+      "dynamics": "fff",
+      "confidence": 0.96,
+      "needs_review": false,
+      "review_reason": "",
+      "grid_16": [
+        [
+          {
+            "v": "CR",
+            "vel": 126,
+            "time_sec": 44.5161,
+            "confidence": 0.96
+          },
+          {
+            "v": "CR2",
+            "vel": 124,
+            "time_sec": 44.5161,
+            "confidence": 0.96
+          },
+          {
+            "v": "BD",
+            "vel": 126,
+            "time_sec": 44.5161,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [
+          {
+            "v": "HF",
+            "vel": 82,
+            "time_sec": 45.4838,
+            "confidence": 0.96
+          }
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
+      "tuplets": [],
+      "cue": "",
+      "section_code": "Outro"
+    }
+  ],
+  "exports": {}
+}

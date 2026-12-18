@@ -16,6 +16,7 @@ import {
   Monitor,
   Music,
   Plus,
+  Printer,
   Save,
   Smartphone,
   Undo2,
@@ -23,6 +24,7 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  DEMO_MODE,
   createPlaylist,
   deletePlaylist,
   deleteSong,
@@ -692,7 +694,11 @@ export function App() {
       setSystemsPayload(nextSys);
       setSynthRev((r) => r + 1);
       setDrafts({});
-      notify(`已儲存 ${dirtyCount} 個小節，試聽音軌、MIDI 與 PDF 已更新`);
+      notify(
+        DEMO_MODE
+          ? `已套用 ${dirtyCount} 個小節修改並即時更新鼓聲（Demo 模式僅存於本次瀏覽器）`
+          : `已儲存 ${dirtyCount} 個小節，試聽音軌、MIDI 與 PDF 已更新`,
+      );
     } catch (err) {
       notify(errMsg(err, "儲存失敗"), "err");
     } finally {
@@ -865,6 +871,7 @@ export function App() {
         showIngest={showIngest}
         isMobile={isMobileUI}
         open={libraryOpen}
+        demoMode={DEMO_MODE}
         onClose={() => setLibraryOpen(false)}
         onSelect={(id) => void handleSelectSong(id)}
         onSelectPlaylist={setActivePlaylistId}
@@ -873,7 +880,9 @@ export function App() {
         onDeletePlaylist={handleDeletePlaylist}
         onUpdatePlaylistSongs={handleUpdatePlaylistSongs}
         onReorderSongs={handleReorderSongs}
-        onNewSong={() => setShowIngest(true)}
+        onNewSong={() => {
+          if (!DEMO_MODE) setShowIngest(true);
+        }}
         onDelete={(id, title) => void handleDeleteSong(id, title)}
       />
 
@@ -905,16 +914,18 @@ export function App() {
               >
                 <Monitor className="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                onClick={() => setShowIngest((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                  showIngest ? "bg-slate-700 text-slate-100" : "bg-sky-500 text-slate-950 shadow shadow-sky-500/20"
-                }`}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{showIngest ? "返回" : "新增"}</span>
-              </button>
+              {!DEMO_MODE && (
+                <button
+                  type="button"
+                  onClick={() => setShowIngest((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                    showIngest ? "bg-slate-700 text-slate-100" : "bg-sky-500 text-slate-950 shadow shadow-sky-500/20"
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{showIngest ? "返回" : "新增"}</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -933,7 +944,7 @@ export function App() {
         )}
 
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
-          {showIngest || !selectedId ? (
+          {!DEMO_MODE && (showIngest || !selectedId) ? (
             <IngestPanel
               onSongDone={(job) => {
                 notify(`《${job.title}》鼓譜分析完成！`);
@@ -965,6 +976,11 @@ export function App() {
                   <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-mono text-xs">
                     {score.meta.time_signature} · {score.meta.total_bars} 小節
                   </span>
+                  {DEMO_MODE && (
+                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-400/40 text-xs font-bold">
+                      DEMO 展示版
+                    </span>
+                  )}
                   {queueIndex >= 0 && activeQueueIds.length > 1 && (
                     <div className="inline-flex items-center gap-1 rounded-full bg-slate-800/90 border border-slate-700 px-1.5 py-0.5 text-[11px]">
                       {activePlaylist && (
@@ -1009,19 +1025,32 @@ export function App() {
                       儲存 {dirtyCount} 個修改
                     </button>
                   )}
-                  <DrumTrackControl
-                    attachedLabel={score.meta.models_used.drum_source}
-                    job={drumJob && drumJob.project_id === selectedId ? drumJob : null}
-                    compact={isMobileUI}
-                    onUpload={(file) => void handleUploadDrumTrack(file)}
-                    onRemove={() => void handleRemoveDrumTrack()}
-                  />
-                  <ExportMenu
-                    songId={selectedId}
-                    compact={isMobileUI}
-                    stemsJob={stemsJob && stemsJob.project_id === selectedId ? stemsJob : null}
-                    onOpenStems={() => setStemsDialogOpen(true)}
-                  />
+                  {!DEMO_MODE ? (
+                    <>
+                      <DrumTrackControl
+                        attachedLabel={score.meta.models_used.drum_source}
+                        job={drumJob && drumJob.project_id === selectedId ? drumJob : null}
+                        compact={isMobileUI}
+                        onUpload={(file) => void handleUploadDrumTrack(file)}
+                        onRemove={() => void handleRemoveDrumTrack()}
+                      />
+                      <ExportMenu
+                        songId={selectedId}
+                        compact={isMobileUI}
+                        stemsJob={stemsJob && stemsJob.project_id === selectedId ? stemsJob : null}
+                        onOpenStems={() => setStemsDialogOpen(true)}
+                      />
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold shadow-lg shadow-sky-500/20 transition cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      {isMobileUI ? "列印" : "列印 / 存 PDF"}
+                    </button>
+                  )}
                 </div>
               </header>
 

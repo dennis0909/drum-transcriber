@@ -1,0 +1,48 @@
+{
+  "songs": [
+    {
+      "id": "demo-rock-anthem",
+      "title": "Demo · Classic Rock Anthem",
+      "duration_sec": 46.452,
+      "primary_bpm": 124.0,
+      "double_time_bpm": 248.0,
+      "time_signature": "4/4",
+      "total_bars": 24,
+      "active_drum_bars": 22,
+      "sections_count": 7,
+      "has_pdf": false,
+      "updated_at": 1766000000
+    },
+    {
+      "id": "demo-funk-pocket",
+      "title": "Demo · Funk & Fusion Pocket",
+      "duration_sec": 55.385,
+      "primary_bpm": 104.0,
+      "double_time_bpm": 208.0,
+      "time_signature": "4/4",
+      "total_bars": 24,
+      "active_drum_bars": 24,
+      "sections_count": 4,
+      "has_pdf": false,
+      "updated_at": 1766000000
+    }
+  ],
+  "library": {
+    "song_order": [
+      "demo-rock-anthem",
+      "demo-funk-pocket"
+    ],
+    "playlists": [
+      {
+        "id": "pl_demo_showcase",
+        "name": "示範練習歌單",
+        "song_ids": [
+          "demo-rock-anthem",
+          "demo-funk-pocket"
+        ],
+        "created_at": 1766000000,
+        "updated_at": 1766000000
+      }
+    ]
+  }
+}

@@ -1,3 +1,8 @@
+import {
+  getDemoCustomMixUrl,
+  getDemoMediaUrl,
+  prepareDemoSongAudioById,
+} from "../demo/demoAudio";
 import type {
   BatchResponse,
   DrumKitOption,
@@ -9,6 +14,102 @@ import type {
   SongSummary,
   WaveformData,
 } from "../types/score";
+
+export const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true";
+
+const DEMO_LIB_STORAGE_KEY = "drumforge_demo_library_v1";
+const DEMO_DRUM_KITS: DrumKitOption[] = [
+  { id: "black_pearl", name: "Pearl 錄音室搖滾", subtitle: 'Pearl 22" / Sabian AA·AAX（均衡百搭）' },
+  { id: "red_zeppelin", name: "Ludwig 重搖滾", subtitle: 'Ludwig 26" / Pork Pie / Zildjian A·K（厚實猛烈）' },
+  { id: "pop_bright", name: "Pearl 清脆流行", subtitle: "亮小鼓 / 收斂延音（Disco / Pop 清晰）" },
+];
+
+interface DemoIndexData {
+  songs: SongSummary[];
+  library: LibraryState;
+}
+
+const demoCache: {
+  indexPromise: Promise<DemoIndexData> | null;
+  songs: SongSummary[] | null;
+  library: LibraryState | null;
+  scores: Map<string, ScoreDocument>;
+  revs: Map<string, number>;
+  waveforms: Map<string, WaveformData>;
+  systems: Map<string, RenderSystemsPayload>;
+} = {
+  indexPromise: null,
+  songs: null,
+  library: null,
+  scores: new Map(),
+  revs: new Map(),
+  waveforms: new Map(),
+  systems: new Map(),
+};
+
+function demoAssetUrl(relPath: string): string {
+  const base = import.meta.env.BASE_URL || "/";
+  const prefix = base.endsWith("/") ? base : `${base}/`;
+  return `${prefix}demo/${relPath}`;
+}
+
+function saveDemoLibrary(lib: LibraryState): void {
+  try {
+    window.localStorage.setItem(DEMO_LIB_STORAGE_KEY, JSON.stringify(lib));
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function loadDemoLibraryOverlay(base: LibraryState): LibraryState {
+  try {
+    const raw = window.localStorage.getItem(DEMO_LIB_STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<LibraryState>;
+    if (Array.isArray(parsed.song_order) && Array.isArray(parsed.playlists)) {
+      return { song_order: parsed.song_order, playlists: parsed.playlists };
+    }
+  } catch {
+    // ignore corrupted local storage
+  }
+  return base;
+}
+
+function orderedDemoSongs(songs: SongSummary[], order: string[]): SongSummary[] {
+  const byId = new Map(songs.map((s) => [s.id, s]));
+  const seen = new Set<string>();
+  const out: SongSummary[] = [];
+  for (const id of order) {
+    const item = byId.get(id);
+    if (item && !seen.has(id)) {
+      out.push(item);
+      seen.add(id);
+    }
+  }
+  for (const item of songs) {
+    if (!seen.has(item.id)) out.push(item);
+  }
+  return out;
+}
+
+async function ensureDemoIndex(): Promise<{ songs: SongSummary[]; library: LibraryState }> {
+  if (demoCache.songs && demoCache.library) {
+    return { songs: demoCache.songs, library: demoCache.library };
+  }
+  if (!demoCache.indexPromise) {
+    demoCache.indexPromise = jsonFetch<DemoIndexData>(demoAssetUrl("index.json"));
+  }
+  const data = await demoCache.indexPromise;
+  const lib = loadDemoLibraryOverlay(data.library);
+  const songs = orderedDemoSongs(data.songs, lib.song_order);
+  demoCache.songs = songs;
+  demoCache.library = lib;
+  return { songs, library: lib };
+}
+
+function demoUnsupportedError(): Error {
+  return new Error("Demo 展示模式未開放 AI 採譜與後端檔案操作");
+}
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -25,15 +126,31 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export function fetchSongs(): Promise<SongSummary[]> {
+export async function fetchSongs(): Promise<SongSummary[]> {
+  if (DEMO_MODE) {
+    const { songs, library } = await ensureDemoIndex();
+    return orderedDemoSongs(songs, library.song_order);
+  }
   return jsonFetch<SongSummary[]>("/api/songs");
 }
 
-export function fetchLibrary(): Promise<LibraryState> {
+export async function fetchLibrary(): Promise<LibraryState> {
+  if (DEMO_MODE) {
+    const { library } = await ensureDemoIndex();
+    return { ...library, playlists: [...library.playlists], song_order: [...library.song_order] };
+  }
   return jsonFetch<LibraryState>("/api/library");
 }
 
-export function saveSongOrder(songIds: string[]): Promise<LibraryState> {
+export async function saveSongOrder(songIds: string[]): Promise<LibraryState> {
+  if (DEMO_MODE) {
+    const { songs, library } = await ensureDemoIndex();
+    const nextLib: LibraryState = { ...library, song_order: [...songIds] };
+    demoCache.library = nextLib;
+    demoCache.songs = orderedDemoSongs(songs, nextLib.song_order);
+    saveDemoLibrary(nextLib);
+    return nextLib;
+  }
   return jsonFetch<LibraryState>("/api/library/order", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -41,7 +158,22 @@ export function saveSongOrder(songIds: string[]): Promise<LibraryState> {
   });
 }
 
-export function createPlaylist(name: string, songIds: string[] = []): Promise<PlaylistItem> {
+export async function createPlaylist(name: string, songIds: string[] = []): Promise<PlaylistItem> {
+  if (DEMO_MODE) {
+    const { library } = await ensureDemoIndex();
+    const now = Math.floor(Date.now() / 1000);
+    const created: PlaylistItem = {
+      id: `pl_demo_${Date.now().toString(36)}`,
+      name: name.trim(),
+      song_ids: [...songIds],
+      created_at: now,
+      updated_at: now,
+    };
+    const nextLib: LibraryState = { ...library, playlists: [...library.playlists, created] };
+    demoCache.library = nextLib;
+    saveDemoLibrary(nextLib);
+    return created;
+  }
   return jsonFetch<PlaylistItem>("/api/library/playlists", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -49,10 +181,30 @@ export function createPlaylist(name: string, songIds: string[] = []): Promise<Pl
   });
 }
 
-export function updatePlaylist(
+export async function updatePlaylist(
   playlistId: string,
   patch: { name?: string; song_ids?: string[] }
 ): Promise<PlaylistItem> {
+  if (DEMO_MODE) {
+    const { library } = await ensureDemoIndex();
+    const now = Math.floor(Date.now() / 1000);
+    let updatedItem: PlaylistItem | null = null;
+    const playlists = library.playlists.map((pl) => {
+      if (pl.id !== playlistId) return pl;
+      updatedItem = {
+        ...pl,
+        ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+        ...(patch.song_ids !== undefined ? { song_ids: [...patch.song_ids] } : {}),
+        updated_at: now,
+      };
+      return updatedItem;
+    });
+    if (!updatedItem) throw new Error("找不到播放清單");
+    const nextLib: LibraryState = { ...library, playlists };
+    demoCache.library = nextLib;
+    saveDemoLibrary(nextLib);
+    return updatedItem;
+  }
   return jsonFetch<PlaylistItem>(`/api/library/playlists/${encodeURIComponent(playlistId)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -60,17 +212,40 @@ export function updatePlaylist(
   });
 }
 
-export function deletePlaylist(playlistId: string): Promise<{ deleted: string }> {
+export async function deletePlaylist(playlistId: string): Promise<{ deleted: string }> {
+  if (DEMO_MODE) {
+    const { library } = await ensureDemoIndex();
+    const nextLib: LibraryState = {
+      ...library,
+      playlists: library.playlists.filter((pl) => pl.id !== playlistId),
+    };
+    demoCache.library = nextLib;
+    saveDemoLibrary(nextLib);
+    return { deleted: playlistId };
+  }
   return jsonFetch<{ deleted: string }>(`/api/library/playlists/${encodeURIComponent(playlistId)}`, {
     method: "DELETE",
   });
 }
 
-export function fetchDrumKits(): Promise<DrumKitOption[]> {
+export async function fetchDrumKits(): Promise<DrumKitOption[]> {
+  if (DEMO_MODE) return DEMO_DRUM_KITS;
   return jsonFetch<DrumKitOption[]>("/api/songs/drum-kits");
 }
 
-export function switchSongDrumKit(songId: string, drumKit: string): Promise<ScoreDocument> {
+export async function switchSongDrumKit(songId: string, drumKit: string): Promise<ScoreDocument> {
+  if (DEMO_MODE) {
+    const cur = demoCache.scores.get(songId) ?? (await fetchScore(songId));
+    const nextScore: ScoreDocument = {
+      ...cur,
+      meta: { ...cur.meta, drum_kit: drumKit },
+    };
+    const nextRev = (demoCache.revs.get(songId) ?? 0) + 1;
+    demoCache.scores.set(songId, nextScore);
+    demoCache.revs.set(songId, nextRev);
+    prepareDemoSongAudioById(songId, nextScore, nextRev);
+    return nextScore;
+  }
   return jsonFetch<ScoreDocument>(`/api/songs/${encodeURIComponent(songId)}/kit`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -78,17 +253,35 @@ export function switchSongDrumKit(songId: string, drumKit: string): Promise<Scor
   });
 }
 
-export function fetchScore(songId: string): Promise<ScoreDocument> {
+export async function fetchScore(songId: string): Promise<ScoreDocument> {
+  if (DEMO_MODE) {
+    let sc = demoCache.scores.get(songId);
+    if (!sc) {
+      sc = await jsonFetch<ScoreDocument>(demoAssetUrl(`${encodeURIComponent(songId)}/score.json`));
+      demoCache.scores.set(songId, sc);
+    }
+    const rev = demoCache.revs.get(songId) ?? 0;
+    prepareDemoSongAudioById(songId, sc, rev);
+    return sc;
+  }
   return jsonFetch<ScoreDocument>(`/api/songs/${encodeURIComponent(songId)}`);
 }
 
 export function deleteSong(songId: string): Promise<{ deleted: string }> {
+  if (DEMO_MODE) return Promise.reject(demoUnsupportedError());
   return jsonFetch<{ deleted: string }>(`/api/songs/${encodeURIComponent(songId)}`, {
     method: "DELETE",
   });
 }
 
-export function saveScore(songId: string, score: ScoreDocument, reexport = true): Promise<ScoreDocument> {
+export async function saveScore(songId: string, score: ScoreDocument, reexport = true): Promise<ScoreDocument> {
+  if (DEMO_MODE) {
+    const nextRev = (demoCache.revs.get(songId) ?? 0) + 1;
+    demoCache.scores.set(songId, score);
+    demoCache.revs.set(songId, nextRev);
+    prepareDemoSongAudioById(songId, score, nextRev);
+    return score;
+  }
   return jsonFetch<ScoreDocument>(
     `/api/songs/${encodeURIComponent(songId)}/score?reexport=${reexport ? "true" : "false"}`,
     {
@@ -102,11 +295,28 @@ export function saveScore(songId: string, score: ScoreDocument, reexport = true)
 /** "bars": up to 4 bars per row (as in the PDF); "two": 2 bars; "bar": one bar; "half": 2 beats per row. */
 export type ScoreLayout = "bars" | "two" | "bar" | "half";
 
-export function fetchRenderSystems(songId: string, layout: ScoreLayout = "bars"): Promise<RenderSystemsPayload> {
+export async function fetchRenderSystems(songId: string, layout: ScoreLayout = "bars"): Promise<RenderSystemsPayload> {
+  if (DEMO_MODE) {
+    const cacheKey = `${songId}:${layout}`;
+    const existing = demoCache.systems.get(cacheKey);
+    if (existing) return existing;
+    const payload = await jsonFetch<RenderSystemsPayload>(
+      demoAssetUrl(`${encodeURIComponent(songId)}/systems_${layout}.json`)
+    );
+    demoCache.systems.set(cacheKey, payload);
+    return payload;
+  }
   return jsonFetch<RenderSystemsPayload>(`/api/songs/${encodeURIComponent(songId)}/render-systems?layout=${layout}`);
 }
 
-export function fetchWaveform(songId: string): Promise<WaveformData> {
+export async function fetchWaveform(songId: string): Promise<WaveformData> {
+  if (DEMO_MODE) {
+    const existing = demoCache.waveforms.get(songId);
+    if (existing) return existing;
+    const wf = await jsonFetch<WaveformData>(demoAssetUrl(`${encodeURIComponent(songId)}/waveform.json`));
+    demoCache.waveforms.set(songId, wf);
+    return wf;
+  }
   return jsonFetch<WaveformData>(`/api/songs/${encodeURIComponent(songId)}/waveform`);
 }
 
@@ -115,6 +325,7 @@ export function uploadAudioJob(
   title: string,
   bpmHint: "auto" | "1x" | "2x"
 ): Promise<JobState> {
+  if (DEMO_MODE) return Promise.reject(demoUnsupportedError());
   const form = new FormData();
   form.append("file", file);
   if (title.trim()) form.append("title", title.trim());
@@ -141,6 +352,7 @@ export function submitBatch(
   bpmHint: "auto" | "1x" | "2x",
   allowDuplicates: boolean
 ): Promise<BatchResponse> {
+  if (DEMO_MODE) return Promise.reject(demoUnsupportedError());
   const form = new FormData();
   for (const f of files) form.append("files", f.file);
   form.append("file_titles", JSON.stringify(files.map((f) => f.title.trim())));
@@ -167,6 +379,7 @@ export function submitUrlJob(
   title: string,
   bpmHint: "auto" | "1x" | "2x"
 ): Promise<JobState> {
+  if (DEMO_MODE) return Promise.reject(demoUnsupportedError());
   return jsonFetch<JobState>("/api/jobs/url", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -179,6 +392,7 @@ export function submitUrlJob(
 }
 
 export function uploadDrumTrack(songId: string, file: File): Promise<JobState> {
+  if (DEMO_MODE) return Promise.reject(demoUnsupportedError());
   const form = new FormData();
   form.append("file", file);
   return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/drum-track`, { method: "POST", body: form });
@@ -199,19 +413,23 @@ export function stemFileUrl(songId: string, key: string): string {
 }
 
 export function fetchInstruments(songId: string): Promise<{ available: boolean }> {
+  if (DEMO_MODE) return Promise.resolve({ available: true });
   return jsonFetch<{ available: boolean }>(`/api/songs/${encodeURIComponent(songId)}/instruments`);
 }
 
 export function separateInstruments(songId: string): Promise<JobState> {
+  if (DEMO_MODE) return Promise.reject(demoUnsupportedError());
   return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/instruments`, { method: "POST" });
 }
 
 /** Separate guitar/bass/vocals/piano (once) and zip every stem as WAV; download when the job is done. */
 export function buildStemsPack(songId: string): Promise<JobState> {
+  if (DEMO_MODE) return Promise.reject(demoUnsupportedError());
   return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/stems-pack`, { method: "POST" });
 }
 
 export function removeDrumTrack(songId: string): Promise<JobState> {
+  if (DEMO_MODE) return Promise.reject(demoUnsupportedError());
   return jsonFetch<JobState>(`/api/songs/${encodeURIComponent(songId)}/drum-track`, { method: "DELETE" });
 }
 
@@ -240,6 +458,7 @@ export const INSTRUMENT_TRACKS = ["guitar", "bass", "vocals", "piano", "other"] 
 export type InstrumentTrack = (typeof INSTRUMENT_TRACKS)[number];
 
 export function mediaUrl(songId: string, track: MediaTrack, rev = 0): string {
+  if (DEMO_MODE) return getDemoMediaUrl(songId, track, rev);
   const base = `/api/songs/${encodeURIComponent(songId)}/media/${track}`;
   return rev > 0 ? `${base}?v=${rev}` : base;
 }
@@ -252,6 +471,7 @@ export interface MixEntry {
 
 /** Server-rendered stereo mix of the custom mixer state (gain/pan per track). */
 export function customMixUrl(songId: string, entries: MixEntry[], rev = 0): string {
+  if (DEMO_MODE) return getDemoCustomMixUrl(songId, entries, rev);
   const mix = entries.map((e) => `${e.track}:${e.gain.toFixed(2)}:${e.pan.toFixed(2)}`).join(",");
   const base = `/api/songs/${encodeURIComponent(songId)}/media/custom_mix?mix=${encodeURIComponent(mix)}`;
   return rev > 0 ? `${base}&v=${rev}` : base;
