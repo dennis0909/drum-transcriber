@@ -18,9 +18,9 @@
     $("lock").textContent=locked?"解鎖選曲":"鎖定選曲";
     $("previous").disabled=part===0;
     $("forward").disabled=part===pages().length-1;
-    window.scrollTo(0,0);
+
   }
-  function go(n){part=Math.max(0,Math.min(n,pages().length-1));pending=null;draw()}
+  function go(n){part=Math.max(0,Math.min(n,pages().length-1));pending=null;draw();window.scrollTo(0,0)}
   $("song").onchange=e=>{song=Number(e.target.value);locked=true;go(Number(songs[song].dataset.start))};
   $("part").onchange=e=>{pending=Number(e.target.value);draw()};
   $("execute").onclick=()=>{if(pending!==null)go(pending)};

@@ -2698,7 +2698,7 @@ export function MultiTrackPlayer({
     return (
       <>
         {singleAudioEl}
-        <div className="fixed bottom-0 inset-x-0 z-40 bg-[#0d1526]/95 backdrop-blur-lg border-t border-slate-700/80 px-2.5 pt-1.5 pb-[max(0.6rem,env(safe-area-inset-bottom))] shadow-[0_-8px_30px_rgba(0,0,0,0.65)]">
+        <div data-transport className="relative shrink-0 z-40 bg-[#0d1526]/95 backdrop-blur-lg border-t border-slate-700/80 px-2.5 pt-1.5 pb-[max(0.6rem,env(safe-area-inset-bottom))] shadow-[0_-8px_30px_rgba(0,0,0,0.65)]">
           <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-slate-800/80">
             {ledVisible ? (
               <div className="flex-1 min-w-[52%]">

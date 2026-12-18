@@ -4,6 +4,7 @@ import { playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
 import type { LoopRange, ScoreDocument, SectionInfo, WaveformData } from "../types/score";
 
 interface ReviewNav {
+  bars: ScoreDocument["bars"];
   position: number;
   total: number;
   onPrev: () => void;
@@ -162,7 +163,7 @@ export function StructureTimeline({
       .join(" ");
   }, [score.bars, bpmMultiplier, duration]);
 
-  const reviewBars = useMemo(() => score.bars.filter((b) => b.needs_review), [score.bars]);
+  const reviewBars = review.bars;
 
   useEffect(() => {
     const canvas = canvasRef.current;

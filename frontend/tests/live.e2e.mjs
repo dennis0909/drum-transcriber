@@ -74,6 +74,9 @@ test('M5–7 offline reader survives restart, invalid update and cache corruptio
     await button('設為離線版').click()
     await p.getByText(/離線入口已校驗/).waitFor()
   }
+  // Installing the same show again must not overwrite the distinct backup.
+  await button('設為離線版').click()
+  await p.getByText(/離線入口已校驗/).waitFor()
   broken=true
   await button('讀取演出譜面').click()
   await p.getByLabel('故障接回').first().waitFor()
@@ -98,7 +101,9 @@ test('M5–7 offline reader survives restart, invalid update and cache corruptio
   await q.locator('#song').selectOption("1")
   assert.match(await q.locator('article:visible h1').innerText(),/Funk/)
   const first=await q.locator('section:visible h2').innerText()
+  const offset=await q.evaluate(()=>{window.scrollTo(0,100);return window.scrollY})
   await q.locator('#ending').click()
+  assert.equal(await q.evaluate(()=>window.scrollY),offset)
   assert.equal(await q.locator('section:visible h2').innerText(),first)
   await q.locator('#execute').click()
   assert.notEqual(await q.locator('section:visible h2').innerText(),first)
@@ -106,7 +111,7 @@ test('M5–7 offline reader survives restart, invalid update and cache corruptio
   await q.keyboard.press('Escape')
   assert.match(await q.locator('#cue').innerText(),/停止/)
   assert.equal(await q.locator('audio,video').count(),0)
-  // Use a blank client at the same origin. The locked reader CSP forbids writes.
+  // Corrupt only the current cached snapshot, leaving its verified backup intact.
   await q.evaluate(async()=>{const c=await caches.open("drumforge-stage-v1");await c.put("/stage/current",new Response("bad"))})
   await q.reload()
   assert.match(await q.title(),/V1/)

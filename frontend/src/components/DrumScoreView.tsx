@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Edit3, Eye, Gauge, Play, Repeat, ZoomIn, ZoomOut } from "lucide-react";
 import { findBarIndexAt, playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
 import type { ScoreLayout } from "../api/client";
@@ -230,15 +230,15 @@ export function DrumScoreView({
   );
   const activeSystemIndex = usePlaybackSelector((sec) => systemStarts.find((s) => sec >= s.start && sec < s.end)?.index ?? -1);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!autoScroll || activeSystemIndex < 0) return;
-    systemRefs.current[activeSystemIndex]?.scrollIntoView({ behavior: "smooth", block: "center" });
+    systemRefs.current[activeSystemIndex]?.scrollIntoView({ behavior: "instant", block: "center" });
   }, [activeSystemIndex, autoScroll]);
 
   useEffect(() => {
     if (!scrollRequest) return;
     const idx = systemByBar.get(scrollRequest.bar);
-    if (idx !== undefined) systemRefs.current[idx]?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (idx !== undefined) systemRefs.current[idx]?.scrollIntoView({ behavior: "instant", block: "center" });
   }, [scrollRequest, systemByBar]);
 
   if (!systemsPayload) {

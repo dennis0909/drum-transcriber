@@ -32,7 +32,7 @@
 @media (pointer: coarse), (max-width: 1023px) {
   .tool, .score-area button { min-height:44px; }
   button[data-play] { min-width:56px; min-height:56px }
-  button[aria-label="停止並回到起點"] { min-width:44px; min-height:44px }
+  button[aria-label="停止並回到起點"], button[title="停止並回到起點"] { min-width:44px; min-height:44px }
   .score-area > div.overflow-x-auto {padding:6px;}
 }
 .show-dialog{margin:auto;width:min(880px,96vw);max-height:93dvh;overflow:auto;padding:0 18px 30px;background:#0b1424;color:#e2e8f0;border-radius:20px;border:1px solid #334155;font-size:15px}

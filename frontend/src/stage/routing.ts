@@ -7,10 +7,10 @@ export interface Check {
 export function preflight(check:Check):string[]{
   const issues:string[]=[];
   if(!check.current || !check.next) issues.push("曲目未驗證");
-  if(check.bytes<=0 || check.bytes>96*1024*1024) issues.push("解碼預算");
-  if(check.channels<4 || !check.verified) issues.push("輸出未確認");
+  if(!Number.isSafeInteger(check.bytes) || check.bytes<=0 || check.bytes>96*1024*1024) issues.push("解碼預算");
+  if(!Number.isInteger(check.channels) || check.channels<4 || !check.verified) issues.push("輸出未確認");
   const [n,d]=check.meter.split("/").map(Number);
-  if(![4,8].includes(d) || check.groups.some(x=>!Number.isInteger(x)||x<1) ||
+  if(!/^\d+\/(4|8)$/.test(check.meter) || ![4,8].includes(d) || check.groups.some(x=>!Number.isInteger(x)||x<1) ||
      !check.groups.length || check.groups.reduce((a,b)=>a+b,0)!==n ||
      check.free || !check.downbeatLocked) issues.push("拍組或第一拍未確認");
   return issues;

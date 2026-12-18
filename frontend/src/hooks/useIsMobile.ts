@@ -70,7 +70,8 @@ export function useDeviceMode(): DeviceMode {
     }
   }
 
-  const autoMobile = isMobileViewport || (isTouchDevice && isMobileUA && typeof window !== "undefined" && window.innerWidth < 1180);
+  // iPadOS can request a desktop user agent at any orientation.
+  const autoMobile = isMobileViewport || isTouchDevice;
   const isMobileUI = layoutPref === "mobile" ? true : layoutPref === "desktop" ? false : autoMobile;
 
   return {

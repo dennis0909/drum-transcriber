@@ -346,7 +346,8 @@ export function App() {
   const [score, setScore] = useState<ScoreDocument | null>(null);
   const [systemsPayload, setSystemsPayload] = useState<RenderSystemsPayload | null>(null);
   const [scoreLayout, setScoreLayout] = useState<ScoreLayout>(() => {
-    const v = localStorage.getItem("scoreLayout");
+    let v;
+    try { v = localStorage.getItem("scoreLayout") } catch { /* private browsing */ }
     if (v==="bars" || v==="two" || v==="bar" || v==="half") return v;
     return window.innerWidth < 620 ? "bar" : isMobileUI ? "two" : "bars";
   });
@@ -402,15 +403,18 @@ export function App() {
     async (layout: ScoreLayout) => {
       if (writing.current || !score) return;
       const request = ++layoutSeq.current;
-      setScoreLayout(layout);
-      localStorage.setItem("scoreLayout", layout);
+
       const songId = selectedIdRef.current;
       if (!songId) return;
       try {
         const sys = await fetchRenderSystems(songId, layout);
-        if (request === layoutSeq.current && selectedIdRef.current === songId) setSystemsPayload(checkSystems(score, sys));
+        if (request !== layoutSeq.current || selectedIdRef.current !== songId) return;
+        setSystemsPayload(checkSystems(score, sys));
+        setScoreLayout(layout);
+        try { localStorage.setItem("scoreLayout", layout) } catch { /* in-memory only */ }
       } catch {
-        // keep the current layout on screen
+        if (request === layoutSeq.current && selectedIdRef.current === songId)
+          setToast({msg:"無法切換排版，保留目前譜面。",kind:"err"});
       }
     },
     [score]
@@ -1085,7 +1089,7 @@ export function App() {
           </div>
         )}
 
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+        <div data-viewport className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
           {!DEMO_MODE && <div hidden={!showIngest && !!selectedId} >
             <IngestPanel
               onSongDone={(job) => {
@@ -1103,7 +1107,7 @@ export function App() {
               正在載入鼓譜與多軌音訊...
             </div>
           ) : (
-            <div className={(practiceOnly?"practice-only ":"")+(isMobileUI ? "w-full px-3 pt-3 pb-40 space-y-3" : "max-w-7xl mx-auto px-5 py-4 space-y-3")}>
+            <div className={(practiceOnly?"practice-only ":"")+(isMobileUI ? "w-full px-3 pt-3 pb-6 space-y-3" : "max-w-7xl mx-auto px-5 py-4 space-y-3")}>
               <div className="flex items-center gap-2 flex-wrap">
                 <button className="tool" aria-pressed={practiceOnly} onClick={()=>setPracticeOnly(v=>!v)}>{practiceOnly?"顯示工具":"專注練習"}</button>
                 <button className="tool" disabled={savingBars || switchingKit} onClick={()=>setStage(true)}>演出清單</button>
@@ -1222,6 +1226,7 @@ export function App() {
                 review={{
                   position: reviewPos,
                   total: reviewBars.length,
+                  bars: reviewBars,
                   onPrev: () => stepReview(-1),
                   onNext: () => stepReview(1),
                 }}

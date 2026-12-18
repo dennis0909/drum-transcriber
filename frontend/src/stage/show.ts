@@ -17,7 +17,7 @@ const esc=(s:string)=>s.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAl
 
 export async function readSong(id:string):Promise<Song>{
   const [score,sys]=await Promise.all([fetchScore(id),fetchRenderSystems(id,"two")]);
-  checkSystems(score,sys);
+  checkSystems(score,sys,true);
   if(exportFailed(score)) throw Error("需先完成匯出與重繪");
   const {title,time_signature:meter,primary_bpm}=score.meta;
   const cues:Cue[]=score.sections.map(s=>({
@@ -137,7 +137,10 @@ export async function installReader(show:Release){
   if(reg.active?.state!=="activated") throw Error("離線程式未就緒");
   const cache=await caches.open("drumforge-stage-v1");
   const old=await cache.match("/stage/current");
-  if(old && hash(await old.clone().text())===old.headers.get("X-Show-Hash")) await cache.put("/stage/backup",old);
+  if(old && hash(await old.clone().text())===old.headers.get("X-Show-Hash")){
+    if(old.headers.get("X-Show-Hash")===show.hash) return;
+    await cache.put("/stage/backup",old);
+  }
   const response=new Response(show.html,{headers:{"Content-Type":"text/html;charset=utf-8","X-Show-Hash":show.hash}});
   await cache.put("/stage/current",response);
   const check=await cache.match("/stage/current");

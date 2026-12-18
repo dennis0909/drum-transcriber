@@ -25,8 +25,8 @@ function wave(id) {
 export async function launch() {
   return chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--mute-audio']})
 }
-export async function fixture(browser, t, hook = () => false, width = 1440) {
-  const page = await browser.newPage({viewport: {width, height:900}, serviceWorkers:'block'})
+export async function fixture(browser, t, hook = () => false, width = 1440, height=900, hasTouch=false) {
+  const page = await browser.newPage({viewport: {width, height}, hasTouch, serviceWorkers:'block'})
   const errors = []
   page.on('pageerror', err => errors.push(err.message))
   page.setDefaultTimeout(4000)

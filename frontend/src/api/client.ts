@@ -239,7 +239,9 @@ export async function fetchDrumKits(): Promise<DrumKitOption[]> {
 const versions = new WeakMap<object, string>();
 const failedExports = new WeakSet<ScoreDocument>();
 export const exportFailed = (doc: ScoreDocument) => failedExports.has(doc);
-export function checkSystems(doc: ScoreDocument, systems: RenderSystemsPayload) {
+export function checkSystems(doc: ScoreDocument, systems: RenderSystemsPayload, requireRevision=false) {
+  if (requireRevision && !DEMO_MODE && (!versions.has(doc) || !versions.has(systems)))
+    throw new Error("缺少譜面版本，無法核准演出譜。");
   if (versions.has(systems) && versions.get(systems) !== versions.get(doc))
     throw new Error("鼓譜版本已變更，請重載後再試。");
   return systems;
