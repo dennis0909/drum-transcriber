@@ -35,3 +35,21 @@
   button[aria-label="停止並回到起點"] { min-width:44px; min-height:44px }
   .score-area > div.overflow-x-auto {padding:6px;}
 }
+.show-dialog{margin:auto;width:min(880px,96vw);max-height:93dvh;overflow:auto;padding:0 18px 30px;background:#0b1424;color:#e2e8f0;border-radius:20px;border:1px solid #334155;font-size:15px}
+.show-dialog::backdrop{background:#030712dc}
+.show-dialog header,.show-line{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:10px 0}
+.show-dialog header{justify-content:space-between;position:sticky;top:0;background:#0b1424;z-index:2}
+.show-dialog h2{font-size:24px;font-weight:800}
+.show-dialog h3{font-size:17px;color:#a5f3fc;font-weight:700}
+.show-dialog small,.show-dialog summary{color:#7dd3fc}
+.show-dialog p{padding-block:6px;color:#bacce2}
+.show-dialog [role=status]{position:sticky;top:89px;background:#0b1424;color:#fbbf24;z-index:1}
+.show-dialog section{margin-top:14px;background:#121e31;border:1px solid #26364c;padding:16px;border-radius:12px}
+.show-dialog fieldset{min-width:0}
+.show-dialog input:not([type=checkbox]),.show-dialog select{color:white;background:#080f1a;border:1px solid #42546b;border-radius:8px;margin:4px;padding:8px;max-width:95%;font-size:16px}
+.show-dialog input[type=number]{width:80px}
+.show-dialog input[type=checkbox]{margin:9px;width:20px;height:20px}
+.show-dialog label{font-size:14px}
+.show-dialog iframe{width:100%;height:50vh;margin:1em 0}
+.show-dialog summary{cursor:pointer;padding:12px 0}
+.show-dialog .tool{min-height:44px}

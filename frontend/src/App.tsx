@@ -1,3 +1,4 @@
+import {StagePanel} from "./stage/StagePanel";
 import { decision, needsCheck, reviewId } from "./components/review";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -363,6 +364,7 @@ export function App() {
   const [playRequestSeq, setPlayRequestSeq] = useState(0);
   const [focusedBar, setFocusedBar] = useState<number | null>(null);
   const [scrollRequest, setScrollRequest] = useState<{ bar: number; seq: number } | null>(null);
+  const [stage,setStage]=useState(false);
   const [practiceOnly,setPracticeOnly]=useState(false);
   const [reviewChange,redrawReview]=useState(0);
   const [reviewPos, setReviewPos] = useState(0);
@@ -1104,6 +1106,8 @@ export function App() {
             <div className={(practiceOnly?"practice-only ":"")+(isMobileUI ? "w-full px-3 pt-3 pb-40 space-y-3" : "max-w-7xl mx-auto px-5 py-4 space-y-3")}>
               <div className="flex items-center gap-2 flex-wrap">
                 <button className="tool" aria-pressed={practiceOnly} onClick={()=>setPracticeOnly(v=>!v)}>{practiceOnly?"顯示工具":"專注練習"}</button>
+                <button className="tool" disabled={savingBars || switchingKit} onClick={()=>setStage(true)}>演出清單</button>
+                {stage && <StagePanel available={songs} current={selectedId} dirty={dirtyCount>0} close={()=>setStage(false)}/>}
                 {practiceOnly && <span className="text-xs">{score.meta.title}</span>}
               </div>
               <div className="practice-extras space-y-3">
