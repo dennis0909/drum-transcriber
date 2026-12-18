@@ -146,6 +146,9 @@ const PRESET_ORDER: PresetMode[] = ["lr_split", "drums_ab", "backing_synth", "or
 const AUDIO_TRACKS: TrackKey[] = ["original", "drums", "no_drums", "synth", ...INSTRUMENT_TRACKS];
 const INSTRUMENT_SET = new Set<string>(INSTRUMENT_TRACKS);
 
+const DEFAULT_METRO_VOLUME = 0.9;
+const MAX_METRO_VOLUME = 2.0;
+
 const BASE_CHANNELS: ChannelConfig[] = [
   { key: "original", label: "原曲混音", volume: 0.78, pan: -0.85, muted: false, solo: false, accent: "text-slate-200" },
   { key: "drums", label: "純鼓軌 (AI)", volume: 0.85, pan: 0.0, muted: true, solo: false, accent: "text-amber-300" },
@@ -156,7 +159,7 @@ const BASE_CHANNELS: ChannelConfig[] = [
   { key: "vocals", label: "人聲", volume: 0.85, pan: 0.0, muted: true, solo: false, accent: "text-pink-300" },
   { key: "piano", label: "鋼琴 / 鍵盤", volume: 0.85, pan: 0.0, muted: true, solo: false, accent: "text-cyan-300" },
   { key: "other", label: "其他", volume: 0.85, pan: 0.0, muted: true, solo: false, accent: "text-slate-300" },
-  { key: "metronome", label: "節拍器", volume: 0.45, pan: 0.0, muted: true, solo: false, accent: "text-violet-300" },
+  { key: "metronome", label: "節拍器", volume: DEFAULT_METRO_VOLUME, pan: 0.0, muted: true, solo: false, accent: "text-violet-300" },
 ];
 
 function channelsForPreset(preset: PresetMode, current?: ChannelConfig[]): ChannelConfig[] {
@@ -203,11 +206,23 @@ const CLICK_GRIDS: ClickGrid[] = [4, 8, 16];
 const COUNT_IN_BARS_OPTIONS = [0, 1, 2, 4] as const;
 type CountInBars = (typeof COUNT_IN_BARS_OPTIONS)[number];
 const CLICK_SOUND: Record<ClickLevel, { hz: number; gain: number; dur: number }> = {
-  0: { hz: 1500, gain: 0.5, dur: 0.05 },
-  1: { hz: 1000, gain: 0.32, dur: 0.045 },
-  2: { hz: 760, gain: 0.2, dur: 0.035 },
-  3: { hz: 620, gain: 0.13, dur: 0.03 },
+  0: { hz: 1600, gain: 1.4, dur: 0.06 },
+  1: { hz: 1100, gain: 1.05, dur: 0.052 },
+  2: { hz: 880, gain: 0.65, dur: 0.038 },
+  3: { hz: 700, gain: 0.45, dur: 0.03 },
 };
+
+/** Soft-limiter waveshaper curve capping loud click transients smoothly below 0 dBFS. */
+function createClickLimiterCurve() {
+  const n = 2048;
+  const curve = new Float32Array(new ArrayBuffer(n * 4));
+  const norm = Math.tanh(2.6);
+  for (let i = 0; i < n; i++) {
+    const x = (2 * i) / (n - 1) - 1;
+    curve[i] = (Math.tanh(2.6 * x) / norm) * 0.96;
+  }
+  return curve;
+}
 
 /** Click times on the AI beat grid; 8ths and 16ths split each beat evenly, so they follow tempo drift. */
 function buildClickTrack(beats: ScoreDocument["beats"], grids: ReadonlySet<ClickGrid>): MetroClick[] {
@@ -332,6 +347,7 @@ export function MultiTrackPlayer({
   const countInOscsRef = useRef<OscillatorNode[]>([]);
   const countInSessionRef = useRef<number>(0);
   const countInActiveRef = useRef<boolean>(false);
+  const clickBusRef = useRef<{ ctx: AudioContext; input: GainNode } | null>(null);
 
   const channelsRef = useRef(channels);
   channelsRef.current = channels;
@@ -387,6 +403,18 @@ export function MultiTrackPlayer({
       audioCtxRef.current = new Ctx();
     }
     return audioCtxRef.current;
+  }
+
+  function ensureClickBus(ctx: AudioContext): AudioNode {
+    if (clickBusRef.current?.ctx === ctx) return clickBusRef.current.input;
+    const preGain = ctx.createGain();
+    preGain.gain.value = 0.5;
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = createClickLimiterCurve();
+    shaper.oversample = "2x";
+    preGain.connect(shaper).connect(ctx.destination);
+    clickBusRef.current = { ctx, input: preGain };
+    return preGain;
   }
 
   function stopCustomSources() {
@@ -657,6 +685,7 @@ export function MultiTrackPlayer({
       playSessionRef.current++;
       stopCustomSources();
       cancelCountIn();
+      clickBusRef.current = null;
       if (mixReloadTimerRef.current !== null) window.clearTimeout(mixReloadTimerRef.current);
       audioCtxRef.current?.close().catch(() => {});
     };
@@ -755,23 +784,41 @@ export function MultiTrackPlayer({
     }
   }, [playbackRate]);
 
-  function triggerMetronomeClick(level: ClickLevel, gainVol: number, panVal: number, when?: number): OscillatorNode | null {
+  function triggerMetronomeClick(level: ClickLevel, gainVol: number, panVal: number, when?: number): OscillatorNode[] {
     const ctx = audioCtxRef.current;
-    if (!ctx || ctx.state !== "running") return null;
+    if (!ctx || ctx.state !== "running") return [];
     const at = Math.max(ctx.currentTime, when ?? ctx.currentTime);
     const snd = CLICK_SOUND[level];
+    const peak = Math.max(0.0011, gainVol * snd.gain);
+    const holdUntil = Math.min(at + 0.008, at + snd.dur * 0.4);
+    const transientDur = Math.min(0.014, snd.dur * 0.5);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = panVal;
+    pan.connect(ensureClickBus(ctx));
+
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
-    const pan = ctx.createStereoPanner();
-    osc.type = "triangle";
+    osc.type = "square";
     osc.frequency.setValueAtTime(snd.hz, at);
-    g.gain.setValueAtTime(Math.max(0.0011, gainVol * snd.gain), at);
+    g.gain.setValueAtTime(peak, at);
+    g.gain.setValueAtTime(peak, holdUntil);
     g.gain.exponentialRampToValueAtTime(0.001, at + snd.dur);
-    pan.pan.value = panVal;
-    osc.connect(g).connect(pan).connect(ctx.destination);
+    osc.connect(g).connect(pan);
     osc.start(at);
     osc.stop(at + snd.dur + 0.005);
-    return osc;
+
+    const osc2 = ctx.createOscillator();
+    const g2 = ctx.createGain();
+    osc2.type = "sine";
+    osc2.frequency.setValueAtTime(snd.hz * 2.35, at);
+    g2.gain.setValueAtTime(Math.max(0.0011, peak * 0.45), at);
+    g2.gain.exponentialRampToValueAtTime(0.001, at + transientDur);
+    osc2.connect(g2).connect(pan);
+    osc2.start(at);
+    osc2.stop(at + transientDur + 0.005);
+
+    return [osc, osc2];
   }
 
   function resetClickCursor(sec: number) {
@@ -860,13 +907,14 @@ export function MultiTrackPlayer({
     const t0 = ctx.currentTime + 0.06;
     const scheduled: OscillatorNode[] = [];
     for (let k = 0; k < totalBeats; k++) {
-      const osc = triggerMetronomeClick(
-        k % beatsPerBar === 0 ? 0 : 1,
-        Math.max(metro?.volume ?? 0.6, 0.6),
-        metro?.pan ?? 0,
-        t0 + k * beatDur,
+      scheduled.push(
+        ...triggerMetronomeClick(
+          k % beatsPerBar === 0 ? 0 : 1,
+          Math.max(metro?.volume ?? DEFAULT_METRO_VOLUME, DEFAULT_METRO_VOLUME),
+          metro?.pan ?? 0,
+          t0 + k * beatDur,
+        ),
       );
-      if (osc) scheduled.push(osc);
     }
     countInOscsRef.current = scheduled;
     countInTimerRef.current = window.setTimeout(() => {
@@ -1211,12 +1259,15 @@ export function MultiTrackPlayer({
         <input
           type="range"
           min={0}
-          max={1}
-          step={0.02}
-          value={metroChannel?.volume ?? 0.45}
+          max={MAX_METRO_VOLUME}
+          step={0.05}
+          value={metroChannel?.volume ?? DEFAULT_METRO_VOLUME}
           onChange={(e) => updateChannel("metronome", { volume: parseFloat(e.target.value) })}
           className="w-full accent-violet-400 cursor-pointer h-1.5"
         />
+        <span className="font-mono text-[10px] text-slate-300 w-9 text-right shrink-0">
+          {Math.round((metroChannel?.volume ?? DEFAULT_METRO_VOLUME) * 100)}%
+        </span>
       </label>
       <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
         <div className="flex items-center justify-between text-[11px] text-slate-400">
@@ -1517,8 +1568,8 @@ export function MultiTrackPlayer({
               <input
                 type="range"
                 min={0}
-                max={1}
-                step={0.02}
+                max={ch.key === "metronome" ? MAX_METRO_VOLUME : 1}
+                step={ch.key === "metronome" ? 0.05 : 0.02}
                 value={ch.volume}
                 onChange={(e) => updateChannel(ch.key, { volume: parseFloat(e.target.value), muted: false })}
                 className="w-full accent-sky-400 cursor-pointer h-2 sm:h-1.5"
