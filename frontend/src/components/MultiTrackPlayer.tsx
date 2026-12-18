@@ -199,6 +199,7 @@ type ClickGrid = 4 | 8 | 16;
 /** 0 = beat 1 (accent), 1 = other beats, 2 = 8th "&", 3 = 16th "e"/"a". */
 type ClickLevel = 0 | 1 | 2 | 3;
 type ClickTimbreId = "digital" | "woodblock" | "cowbell" | "stick" | "bell";
+type BeatLedStyle = "numbers" | "traffic";
 interface MetroClick {
   t: number;
   level: ClickLevel;
@@ -229,6 +230,8 @@ interface MetroPrefs {
   offsetMs: number;
   grids: ClickGrid[];
   countInBars: CountInBars;
+  ledVisible: boolean;
+  ledStyle: BeatLedStyle;
 }
 
 const DEFAULT_METRO_PREFS: MetroPrefs = {
@@ -237,6 +240,8 @@ const DEFAULT_METRO_PREFS: MetroPrefs = {
   offsetMs: 0,
   grids: [4],
   countInBars: 0,
+  ledVisible: true,
+  ledStyle: "numbers",
 };
 
 function loadMetroPrefs(): MetroPrefs {
@@ -259,7 +264,9 @@ function loadMetroPrefs(): MetroPrefs {
     const countInBars = COUNT_IN_BARS_OPTIONS.includes(parsed.countInBars as CountInBars)
       ? (parsed.countInBars as CountInBars)
       : DEFAULT_METRO_PREFS.countInBars;
-    return { timbre, volume, offsetMs, grids, countInBars };
+    const ledVisible = typeof parsed.ledVisible === "boolean" ? parsed.ledVisible : DEFAULT_METRO_PREFS.ledVisible;
+    const ledStyle: BeatLedStyle = parsed.ledStyle === "traffic" ? "traffic" : DEFAULT_METRO_PREFS.ledStyle;
+    return { timbre, volume, offsetMs, grids, countInBars, ledVisible, ledStyle };
   } catch {
     return DEFAULT_METRO_PREFS;
   }
@@ -355,6 +362,8 @@ function BeatIndicator({
   countInLed,
   compact = false,
   metronomeOn,
+  ledStyle,
+  onCycleLedStyle,
   onToggleMetronome,
 }: {
   score: ScoreDocument;
@@ -362,6 +371,8 @@ function BeatIndicator({
   countInLed: CountInLedState | null;
   compact?: boolean;
   metronomeOn: boolean;
+  ledStyle: BeatLedStyle;
+  onCycleLedStyle?: () => void;
   onToggleMetronome?: () => void;
 }) {
   const beatsPerBar = Math.max(2, Math.min(8, score.meta.beats_per_bar || 4));
@@ -379,6 +390,47 @@ function BeatIndicator({
 
   const activeBeat = countInLed ? countInLed.beat : isPlaying ? liveBeat : 0;
 
+  const lamps = Array.from({ length: beatsPerBar }, (_, idx) => {
+    const beatNum = idx + 1;
+    const lit = activeBeat === beatNum;
+    if (ledStyle === "traffic") {
+      let cls = beatNum === 1 ? "bg-rose-950/60 border-rose-800/70" : "bg-emerald-950/55 border-emerald-800/70";
+      if (lit) {
+        cls =
+          beatNum === 1
+            ? "bg-rose-500 border-rose-200 shadow-[0_0_14px_rgba(244,63,94,0.95)] scale-115"
+            : "bg-emerald-400 border-emerald-200 shadow-[0_0_12px_rgba(52,211,153,0.95)] scale-110";
+      }
+      return (
+        <span
+          key={beatNum}
+          className={`inline-block rounded-full border transition-all duration-75 ${compact ? "w-3.5 h-3.5" : "w-4 h-4"} ${cls}`}
+        />
+      );
+    }
+
+    let cls = "bg-slate-900/90 text-slate-500 border-slate-700/80";
+    if (lit) {
+      if (beatNum === 1) {
+        cls = "bg-amber-400 text-slate-950 border-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.95)] scale-110";
+      } else if (countInLed) {
+        cls = "bg-violet-400 text-slate-950 border-violet-200 shadow-[0_0_10px_rgba(167,139,250,0.95)] scale-105";
+      } else {
+        cls = "bg-sky-400 text-slate-950 border-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.95)] scale-105";
+      }
+    }
+    return (
+      <span
+        key={beatNum}
+        className={`inline-flex items-center justify-center rounded-full border font-mono font-bold transition-transform duration-75 ${
+          compact ? "w-4 h-4 text-[9px]" : "w-5 h-5 text-[10px]"
+        } ${cls}`}
+      >
+        {beatNum}
+      </span>
+    );
+  });
+
   return (
     <div
       className={`inline-flex items-center gap-1 rounded-lg bg-slate-950 border transition ${
@@ -395,32 +447,19 @@ function BeatIndicator({
           預備 {countInLed.bar}/{countInLed.totalBars}
         </span>
       )}
-      <div className="flex items-center gap-1">
-        {Array.from({ length: beatsPerBar }, (_, idx) => {
-          const beatNum = idx + 1;
-          const lit = activeBeat === beatNum;
-          let cls = "bg-slate-900/90 text-slate-500 border-slate-700/80";
-          if (lit) {
-            if (beatNum === 1) {
-              cls = "bg-amber-400 text-slate-950 border-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.95)] scale-110";
-            } else if (countInLed) {
-              cls = "bg-violet-400 text-slate-950 border-violet-200 shadow-[0_0_10px_rgba(167,139,250,0.95)] scale-105";
-            } else {
-              cls = "bg-sky-400 text-slate-950 border-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.95)] scale-105";
-            }
-          }
-          return (
-            <span
-              key={beatNum}
-              className={`inline-flex items-center justify-center rounded-full border font-mono font-bold transition-transform duration-75 ${
-                compact ? "w-4 h-4 text-[9px]" : "w-5 h-5 text-[10px]"
-              } ${cls}`}
-            >
-              {beatNum}
-            </span>
-          );
-        })}
-      </div>
+      {onCycleLedStyle ? (
+        <button
+          type="button"
+          onClick={onCycleLedStyle}
+          title="點擊切換 1234 / 紅綠綠綠"
+          aria-label="切換節拍燈號樣式"
+          className="flex items-center gap-1 cursor-pointer"
+        >
+          {lamps}
+        </button>
+      ) : (
+        <div className="flex items-center gap-1">{lamps}</div>
+      )}
       {onToggleMetronome && (
         <button
           type="button"
@@ -503,6 +542,9 @@ export function MultiTrackPlayer({
   const [clickGrids, setClickGrids] = useState<ReadonlySet<ClickGrid>>(() => new Set<ClickGrid>(initialMetroPrefs.grids));
   const [clickTimbre, setClickTimbre] = useState<ClickTimbreId>(initialMetroPrefs.timbre);
   const [clickOffsetMs, setClickOffsetMs] = useState<number>(initialMetroPrefs.offsetMs);
+  const [ledVisible, setLedVisible] = useState<boolean>(initialMetroPrefs.ledVisible);
+  const [ledStyle, setLedStyle] = useState<BeatLedStyle>(initialMetroPrefs.ledStyle);
+  const toggleLedStyle = () => setLedStyle((prev) => (prev === "numbers" ? "traffic" : "numbers"));
   const [metroPanelOpen, setMetroPanelOpen] = useState(false);
   const metroAnchorRef = useRef<HTMLDivElement | null>(null);
 
@@ -576,8 +618,10 @@ export function MultiTrackPlayer({
       offsetMs: clickOffsetMs,
       grids: CLICK_GRIDS.filter((g) => clickGrids.has(g)),
       countInBars,
+      ledVisible,
+      ledStyle,
     });
-  }, [clickTimbre, metroVolumeVal, clickOffsetMs, clickGrids, countInBars]);
+  }, [clickTimbre, metroVolumeVal, clickOffsetMs, clickGrids, countInBars, ledVisible, ledStyle]);
 
   const cycleCountInBars = () =>
     setCountInBars((prev) => COUNT_IN_BARS_OPTIONS[(COUNT_IN_BARS_OPTIONS.indexOf(prev) + 1) % COUNT_IN_BARS_OPTIONS.length]);
@@ -2010,17 +2054,30 @@ export function MultiTrackPlayer({
           <Bell className="w-3.5 h-3.5 text-violet-300" />
           節拍器
         </span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={metronomeOn}
-          onClick={() => updateChannel("metronome", { muted: metronomeOn })}
-          className={`px-3 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
-            metronomeOn ? "bg-violet-500 text-white border-violet-400" : "bg-slate-800 text-slate-300 border-slate-600 hover:text-white"
-          }`}
-        >
-          Click {metronomeOn ? "開" : "關"}
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={metronomeOn}
+            onClick={() => updateChannel("metronome", { muted: metronomeOn })}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+              metronomeOn ? "bg-violet-500 text-white border-violet-400" : "bg-slate-800 text-slate-300 border-slate-600 hover:text-white"
+            }`}
+          >
+            聲音 {metronomeOn ? "開" : "關"}
+          </button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={ledVisible}
+            onClick={() => setLedVisible((v) => !v)}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+              ledVisible ? "bg-emerald-500/80 text-slate-950 border-emerald-400" : "bg-slate-800 text-slate-300 border-slate-600 hover:text-white"
+            }`}
+          >
+            燈號 {ledVisible ? "開" : "關"}
+          </button>
+        </div>
       </div>
       <div className="grid grid-cols-3 gap-1">
         {CLICK_GRIDS.map((g) => (
@@ -2107,6 +2164,50 @@ export function MultiTrackPlayer({
       </div>
       <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
         <div className="flex items-center justify-between text-[11px] text-slate-400">
+          <span className="font-semibold text-slate-300">節拍燈號樣式</span>
+          <span className="text-[10px] text-slate-500">可與聲音分開開關</span>
+        </div>
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            aria-pressed={ledVisible && ledStyle === "numbers"}
+            onClick={() => {
+              setLedStyle("numbers");
+              setLedVisible(true);
+            }}
+            className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+              ledVisible && ledStyle === "numbers"
+                ? "bg-sky-500/20 text-sky-200 border-sky-400/60"
+                : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+            }`}
+          >
+            <span className="font-mono">1 2 3 4</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={ledVisible && ledStyle === "traffic"}
+            onClick={() => {
+              setLedStyle("traffic");
+              setLedVisible(true);
+            }}
+            className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+              ledVisible && ledStyle === "traffic"
+                ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/60"
+                : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+            }`}
+          >
+            <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+              <span className="w-2 h-2 rounded-full bg-rose-500" />
+              <span className="w-2 h-2 rounded-full bg-emerald-400" />
+              <span className="w-2 h-2 rounded-full bg-emerald-400" />
+              <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            </span>
+            <span>紅綠綠綠</span>
+          </button>
+        </div>
+      </div>
+      <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+        <div className="flex items-center justify-between text-[11px] text-slate-400">
           <span className="flex items-center gap-1 font-semibold text-slate-300">
             <Timer className="w-3.5 h-3.5 text-violet-300" />
             預備拍長度
@@ -2162,7 +2263,7 @@ export function MultiTrackPlayer({
               onClick={() => setMetroPanelOpen((v) => !v)}
               aria-expanded={metroPanelOpen}
               aria-label="節拍器設定"
-              title="節拍器設定：4/8/16 分音符、音量"
+              title="節拍器設定：分音符、音量、音色與燈號"
               className={`px-1.5 border-l transition cursor-pointer ${
                 metronomeOn
                   ? "border-violet-400/40 bg-violet-500/10 text-violet-200"
@@ -2470,14 +2571,27 @@ export function MultiTrackPlayer({
         {singleAudioEl}
         <div className="fixed bottom-0 inset-x-0 z-40 bg-[#0d1526]/95 backdrop-blur-lg border-t border-slate-700/80 px-2.5 pt-1.5 pb-[max(0.6rem,env(safe-area-inset-bottom))] shadow-[0_-8px_30px_rgba(0,0,0,0.65)]">
           <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-slate-800/80">
-            <BeatIndicator
-              score={score}
-              isPlaying={isPlaying}
-              countInLed={countInLed}
-              compact
-              metronomeOn={metronomeOn}
-              onToggleMetronome={() => updateChannel("metronome", { muted: metronomeOn })}
-            />
+            {ledVisible ? (
+              <BeatIndicator
+                score={score}
+                isPlaying={isPlaying}
+                countInLed={countInLed}
+                compact
+                metronomeOn={metronomeOn}
+                ledStyle={ledStyle}
+                onCycleLedStyle={toggleLedStyle}
+                onToggleMetronome={() => updateChannel("metronome", { muted: metronomeOn })}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setLedVisible(true)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-700 bg-slate-900 text-[10px] font-semibold text-slate-400 hover:text-white cursor-pointer"
+                aria-label="開啟節拍燈號"
+              >
+                <span>燈號 關</span>
+              </button>
+            )}
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
@@ -2487,10 +2601,10 @@ export function MultiTrackPlayer({
                     ? "bg-violet-500/20 text-violet-200 border-violet-400/60"
                     : "bg-slate-900 text-slate-400 border-slate-700"
                 }`}
-                aria-label="Click 開關"
+                aria-label="Click 聲音開關"
               >
                 <Bell className="w-3 h-3" />
-                <span>Click {metronomeOn ? "開" : "關"}</span>
+                <span>聲音 {metronomeOn ? "開" : "關"}</span>
               </button>
               <button
                 type="button"
@@ -2591,13 +2705,17 @@ export function MultiTrackPlayer({
             <Square className="w-4 h-4" />
           </button>
           <TransportReadout score={score} compact={false} busy={busy} />
-          <BeatIndicator
-            score={score}
-            isPlaying={isPlaying}
-            countInLed={countInLed}
-            metronomeOn={metronomeOn}
-            onToggleMetronome={() => updateChannel("metronome", { muted: metronomeOn })}
-          />
+          {ledVisible && (
+            <BeatIndicator
+              score={score}
+              isPlaying={isPlaying}
+              countInLed={countInLed}
+              metronomeOn={metronomeOn}
+              ledStyle={ledStyle}
+              onCycleLedStyle={toggleLedStyle}
+              onToggleMetronome={() => updateChannel("metronome", { muted: metronomeOn })}
+            />
+          )}
         </div>
 
         {speedControl}
