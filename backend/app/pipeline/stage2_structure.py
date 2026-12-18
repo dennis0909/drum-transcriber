@@ -318,6 +318,134 @@ def _align_downbeats_viterbi(
     return decoded if len(decoded) >= 2 else raw_downbeats
 
 
+def _clean_beats_and_downbeats_joint(
+    beats: np.ndarray,
+    raw_downbeats: np.ndarray,
+    beats_per_bar: int,
+    beat_dur_med: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Jointly clean beat chain and decode bar-phase-locked downbeats via (beat_idx, phase) DP."""
+    b = np.sort(np.asarray(beats, dtype=np.float64))
+    if len(b) < max(4, beats_per_bar) or beat_dur_med <= 1e-4 or beats_per_bar < 2:
+        return b, raw_downbeats
+
+    tol_db = 0.14 * beat_dur_med
+    has_db_all = (
+        np.array([bool(np.any(np.abs(raw_downbeats - float(t)) <= tol_db)) for t in b], dtype=bool)
+        if len(raw_downbeats)
+        else np.zeros(len(b), dtype=bool)
+    )
+
+    split_points = [int(i) + 1 for i in np.flatnonzero(np.diff(b) > 3.30 * beat_dur_med)]
+    segments = np.split(b, split_points) if split_points else [b]
+    db_segs = np.split(has_db_all, split_points) if split_points else [has_db_all]
+
+    def emit_score(p: int, is_db: bool) -> float:
+        if p == 0:
+            return 1.0 if is_db else -0.35
+        return -0.25 if is_db else 0.0
+
+    cleaned_beats: list[float] = []
+    cleaned_dbs: list[float] = []
+
+    for seg, seg_db in zip(segments, db_segs):
+        n = len(seg)
+        if n < 4:
+            cleaned_beats.extend(float(x) for x in seg)
+            cleaned_dbs.extend(float(x) for x, d in zip(seg, seg_db) if d)
+            continue
+
+        dp = np.full((n, beats_per_bar), -1e9, dtype=np.float64)
+        prev_i = np.full((n, beats_per_bar), -1, dtype=np.int64)
+        prev_q = np.full((n, beats_per_bar), -1, dtype=np.int64)
+        prev_k = np.ones((n, beats_per_bar), dtype=np.int64)
+
+        for i in range(min(4, n)):
+            for p in range(beats_per_bar):
+                dp[i, p] = 1.0 + emit_score(p, bool(seg_db[i]))
+
+        for j in range(1, n):
+            lo = max(0, j - 16)
+            emits = [emit_score(p, bool(seg_db[j])) for p in range(beats_per_bar)]
+            for i in range(lo, j):
+                dt = float(seg[j] - seg[i])
+                if dt < 0.72 * beat_dur_med or dt > 3.30 * beat_dur_med:
+                    continue
+                ratio = dt / beat_dur_med
+                cand_ks = sorted({k for k in (int(np.floor(ratio)), int(np.ceil(ratio))) if 1 <= k <= 3})
+                for k in cand_ks:
+                    step_dur = dt / k
+                    rel_err = abs(step_dur - beat_dur_med) / beat_dur_med
+                    if k == 1 and rel_err > 0.22:
+                        continue
+                    if k >= 2 and rel_err > 0.26:
+                        continue
+                    beat_err = abs(ratio - k)
+                    trans_cost = (
+                        -10.0 * (rel_err ** 2)
+                        - (6.0 * (beat_err ** 2) if k >= 2 else 0.0)
+                        - 0.55 * (k - 1)
+                    )
+                    for q in range(beats_per_bar):
+                        if dp[i, q] <= -1e8:
+                            continue
+                        p = (q + k) % beats_per_bar
+                        s = dp[i, q] + 1.0 + emits[p] + trans_cost
+                        if s > dp[j, p]:
+                            dp[j, p] = s
+                            prev_i[j, p] = i
+                            prev_q[j, p] = q
+                            prev_k[j, p] = k
+
+        tail_start = max(0, n - 6)
+        tail_slice = dp[tail_start:]
+        if float(np.max(tail_slice)) > -1e8:
+            flat_best = int(np.argmax(tail_slice))
+            end_i = tail_start + flat_best // beats_per_bar
+            end_p = flat_best % beats_per_bar
+        else:
+            flat_best = int(np.argmax(dp))
+            end_i = flat_best // beats_per_bar
+            end_p = flat_best % beats_per_bar
+
+        chain: list[tuple[int, int, int]] = []
+        ci, cp = end_i, end_p
+        while ci >= 0:
+            ck = int(prev_k[ci, cp])
+            chain.append((ci, cp, ck))
+            ni, nq = int(prev_i[ci, cp]), int(prev_q[ci, cp])
+            ci, cp = ni, nq
+        chain.reverse()
+        if not chain:
+            continue
+
+        i0, p0, _ = chain[0]
+        cleaned_beats.append(float(seg[i0]))
+        if p0 == 0:
+            cleaned_dbs.append(float(seg[i0]))
+        for idx_c in range(1, len(chain)):
+            i_prev, p_prev, _ = chain[idx_c - 1]
+            i_cur, p_cur, k = chain[idx_c]
+            t_prev, t_cur = float(seg[i_prev]), float(seg[i_cur])
+            dt = t_cur - t_prev
+            if k > 1:
+                for m in range(1, k):
+                    t_m = t_prev + dt * (m / k)
+                    p_m = (p_prev + m) % beats_per_bar
+                    cleaned_beats.append(t_m)
+                    if p_m == 0:
+                        cleaned_dbs.append(t_m)
+            cleaned_beats.append(t_cur)
+            if p_cur == 0:
+                cleaned_dbs.append(t_cur)
+
+    b_out = np.asarray(cleaned_beats, dtype=np.float64)
+    db_out = np.asarray(cleaned_dbs, dtype=np.float64)
+    if len(db_out) < 2:
+        return b_out, _align_downbeats_viterbi(b_out, raw_downbeats, beats_per_bar, beat_dur_med)
+    return b_out, db_out
+
+
 def _reconstruct_bars(
     beats: np.ndarray,
     downbeats: np.ndarray,
@@ -333,8 +461,7 @@ def _reconstruct_bars(
 
     beat_dur_med = float(np.median(np.diff(beats)))
     if not _has_sustained_tempo_change(beats, beat_dur_med):
-        beats = _clean_beat_grid(beats, beat_dur_med)
-        downbeats = _align_downbeats_viterbi(beats, downbeats, beats_per_bar, beat_dur_med)
+        beats, downbeats = _clean_beats_and_downbeats_joint(beats, downbeats, beats_per_bar, beat_dur_med)
         beat_dur_med = float(np.median(np.diff(beats))) if len(beats) >= 2 else beat_dur_med
     if len(downbeats) >= 2:
         raw_db_diffs = np.diff(downbeats)

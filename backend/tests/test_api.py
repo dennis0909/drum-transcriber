@@ -805,3 +805,45 @@ def test_pdf_renders_song_form_section_pills() -> None:
     assert "Chorus 1" in all_svgs
     assert 'fill="#b45309"' in all_svgs
     assert 'width="90.8"' in all_svgs  # Pre-Chorus 1 pill widens dynamically past 44px
+
+
+def test_joint_beat_downbeat_dp_preserves_phase_across_eighth_note_glitches() -> None:
+    from app.pipeline.stage2_structure import _clean_beats_and_downbeats_joint
+
+    # 16 bars at 0.44 s/beat: bars 1..6 suffer 8th-note double-tracking, noisy early downbeat detections,
+    # and a missing Beat 4 in bar 5 before locking onto solid beats in bars 6..16.
+    beat_dur = 0.44
+    true_beats = np.array([0.84 + k * beat_dur for k in range(64)], dtype=np.float64)
+    true_dbs = true_beats[::4]
+
+    # Build noisy raw detections in the intro (bars 1..5):
+    # - Add spurious half-beat 8th-note peaks in bars 2 & 5
+    # - Drift beat 22 (bar 6 beat 2 before bar 6) slightly / drop beats 21..22 so a naive phase-blind DP
+    #   could fit k=3 compressed 367ms beats across a 1.10s gap instead of k=2 locking bar phase.
+    raw = list(true_beats)
+    # Remove Beat 22 (5*4 + 1? Keep downbeat at idx 24 = bar 7 = 0.84 + 24*0.44 = 11.40)
+    # Inject 8th-note spurious peaks around bar 2 and bar 5
+    extra_eighths = [true_beats[k] + 0.22 for k in (4, 5, 6, 7, 17, 18, 19, 20)]
+    # Remove Beat 22 (idx 21) and Beat 23 (idx 22) and add an offbeat at true_beats[20] + 0.22 and true_beats[23] - 0.16
+    raw_set = [t for idx, t in enumerate(raw) if idx not in (21, 22)] + extra_eighths + [true_beats[20] + 0.22]
+    # Also add competing shifted raw downbeats near bar 2..5 (like 2.38 vs 2.60)
+    raw_dbs = np.sort(np.concatenate([true_dbs, np.array([true_beats[4] - 0.22, true_beats[12] - 0.20, true_beats[20] - 0.20])]))
+
+    cleaned_beats, cleaned_dbs = _clean_beats_and_downbeats_joint(
+        np.array(sorted(raw_set), dtype=np.float64),
+        raw_dbs,
+        beats_per_bar=4,
+        beat_dur_med=beat_dur,
+    )
+
+    # All downbeats from bar 7 onward must remain exact, and intro bars must stay aligned with true_dbs
+    # without compressing any bar beat interval below 0.82 * beat_dur.
+    diffs = np.diff(cleaned_beats)
+    assert float(diffs.min()) >= 0.82 * beat_dur, f"Compressed beat detected: {diffs.min():.3f}s"
+    assert len(cleaned_dbs) >= 15
+    for idx in range(min(5, len(cleaned_dbs))):
+        assert abs(float(cleaned_dbs[idx]) - float(true_dbs[idx])) <= 0.12, (
+            f"Intro downbeat {idx} drifted: got {cleaned_dbs[idx]:.3f}, expected {true_dbs[idx]:.3f}"
+        )
+    for t_db in true_dbs[6:15]:
+        assert float(np.min(np.abs(cleaned_dbs - t_db))) <= 0.02
