@@ -22,6 +22,8 @@ from app.models.score import (
     TupletGroup,
     VoiceCode,
 )
+from app.pipeline import event_trace as trace
+from app.pipeline.diagnostics import review_risks
 from app.pipeline.adtof_adapter import ADTOF_FPS, run_adtof_on_drums, run_adtof_on_mix
 
 logger = logging.getLogger(__name__)
@@ -318,13 +320,23 @@ def _suppress_decay_echoes(
 
         prev_t, prev_pk, prev_rw, prev_conf = kept[-1]
         dt_ms = (t - prev_t) * 1000.0
+        if trace.experimental("D05") and 38 <= dt_ms < echo_ms and conf >= .65:
+            valley = _valley_rms(y_filt, sr, prev_t, t, prev_guard_ms=14)
+            attack = _window_rms(y_filt, sr, t+.009, 8, 10)
+            if attack > 2.4 * max(valley, 1e-4) and rw > .18 * prev_rw:
+                kept.append((t, pk, rw, conf))
+                continue
         if dt_ms < dedup_ms:
-            if (rw * (0.7 + 0.3 * conf)) > (prev_rw * (0.7 + 0.3 * prev_conf)):
+            replace = (rw * (0.7 + 0.3 * conf)) > (prev_rw * (0.7 + 0.3 * prev_conf))
+            loser, winner = (prev_t, t) if replace else (t, prev_t)
+            trace.record("stem", loser, kind, "minimum_wait", "merged", target=trace.key("stem",winner,kind))
+            if replace:
                 kept[-1] = (t, pk, rw, conf)
             continue
 
         if dt_ms < echo_ms:
             if rw < rw_ratio * prev_rw:
+                trace.record("stem",t,kind,"decay_level","rejected",rms=rw)
                 continue
 
             # Compare peak attack energy against the valley immediately preceding this hit
@@ -343,6 +355,7 @@ def _suppress_decay_echoes(
 
             # High-ratio (>= 0.65) alternating hits only fail if they lack a clear attack above the valley.
             if rms_att < rise_ratio * max(rms_pre, 1e-4) and (rw < 0.65 * prev_rw or dt_ms < 82.0):
+                trace.record("stem",t,kind,"no_new_attack","rejected",attack=rms_att,valley=rms_pre)
                 continue
 
         kept.append((t, pk, rw, conf))
@@ -872,10 +885,35 @@ def _limit_slot_limbs(events: list[HitEvent]) -> list[HitEvent]:
         lower.sort(key=lambda e: (VOICE_PRIORITY.get(e.v, 50) + 20.0 * e.confidence), reverse=True)
         lower = lower[:2]
 
+    if trace.enabled():
+        for e in events:
+            if any(e is k for k in upper+lower):
+                continue
+            winner = by_voice[e.v]
+            merged = winner is not e
+            trace.record("hit",e.time_sec or 0,e.v,"quantize_same_voice" if merged else "limb_limit",
+                         "merged" if merged else "rejected",
+                         target=trace.key("hit", winner.time_sec or 0,winner.v) if merged else None)
     return upper + lower
 
 
 CORE_FAMILY: dict[str, str] = {"BD": "k", "SD": "s", "SR": "s", "T1": "t", "T2": "t", "FT": "t"}
+
+
+def _joint_grid(items):
+    """Choose the cheapest grid that preserves well-separated repeated strikes."""
+    offsets = [max(0.,off) for off,_ in items]
+    def penalty(div):
+        slots = [min(div-1,round(off*div)) for off in offsets]
+        distinct = {(slot,h.voice) for slot,(_,h) in zip(slots,items)}
+        collisions = len(items)-len(distinct)
+        error = sum((t-i/div)**2 for t,i in zip(offsets,slots))
+        # Prefer 16ths on sparse or ambiguous evidence.
+        return error + collisions * .022 + {4:0, 3:.004, 6:.009, 8:.010}[div]
+    if len(items) < 2:
+        return None
+    div = min((4,3,6,8), key=penalty)
+    return div if div != 4 else None
 
 
 def _quantize_bars(
@@ -884,6 +922,7 @@ def _quantize_bars(
     beats_per_bar: int,
 ) -> list[BarData]:
     """Quantize raw stem hits onto dynamic per-bar 16th/tuplet grids with limb constraints."""
+    limb_grid = trace.experimental("D05")
     hits_sorted = sorted(hits, key=lambda h: h.time_sec)
     n_slots = beats_per_bar * 4
 
@@ -892,18 +931,23 @@ def _quantize_bars(
     b_idx = 0
     for h in hits_sorted:
         t = h.time_sec
+        trace.record("hit",t,h.voice,"fusion","passed",stem=h.stem,rms=h.rms_win,peak=h.peak,confidence=h.confidence)
         while b_idx < len(bar_frames) - 1:
             bf_cur = bar_frames[b_idx]
             slot_dur = max(0.04, (bf_cur["end_sec"] - bf_cur["start_sec"]) / max(n_slots, 1))
             advance_margin = min(0.045, 0.40 * slot_dur)
+            if limb_grid:
+                advance_margin = min(.032, .055 * slot_dur * 4)
             if t >= bf_cur["end_sec"] - advance_margin:
                 b_idx += 1
             else:
                 break
         bf = bar_frames[b_idx]
         if bf["is_tacet"]:
+            trace.record("hit",t,h.voice,"tacet","rejected")
             continue
         if t < bf["start_sec"] - 0.065 or t > bf["end_sec"] + 0.055:
+            trace.record("hit",t,h.voice,"out_of_bar","rejected")
             continue
 
         bts = bf["beat_times"] + [bf["end_sec"]]
@@ -920,7 +964,7 @@ def _quantize_bars(
 
         # Route hits landing cleanly on the next bar's downbeat edge (time-capped to keep 32nd pickups)
         last_beat_dur = max(bf["end_sec"] - bf["beat_times"][-1], 0.2) if bf["beat_times"] else 0.5
-        carry_beats = min(0.16, 0.055 / last_beat_dur)
+        carry_beats = min(.055, .032/last_beat_dur) if limb_grid else min(0.16, 0.055 / last_beat_dur)
         if (
             beat_pos >= beats_per_bar - carry_beats
             and b_idx + 1 < len(bar_frames)
@@ -1024,6 +1068,9 @@ def _quantize_bars(
                             chosen_div = 8
                             break
 
+            if limb_grid:
+                chosen_div = _joint_grid(beat_items)
+
             if chosen_div in (3, 6, 8):
                 tup_slots: list[list[HitEvent]] = [[] for _ in range(chosen_div)]
                 for off, h in beat_items:
@@ -1124,6 +1171,8 @@ def _quantize_bars(
             )
         )
 
+    review_risks(bars_out)
+    trace.grid_snapshot(bars_out,"quantized")
     return bars_out
 
 
@@ -1260,8 +1309,10 @@ def _fuse_kick_hits(
         adtof_times_sorted = sorted(adtof_times_raw)
         for t, pk, rw in raw_kick:
             if ev.at(t, "BD") < RESCUE_MIN_ACT["BD"]:
+                trace.record("stem",t,"kick","weak_activation","rejected")
                 continue
             if ev_mix is not None and ev_mix.at(t, "BD") < RESCUE_MIX_MIN_BD:
+                trace.record("stem",t,"kick","mix_disagrees","rejected")
                 continue
             if pk >= 0.28 * kick_p95 and not _has_concurrent_hit(t, adtof_times_sorted, 0.045):
                 k_pre = _window_rms(y_kick_f, sr, t - 0.022, 12.0, 12.0)
@@ -1478,6 +1529,7 @@ def _fuse_tom_hits(
         if has_s:
             s_rms = _window_rms(audio["snare"], sr, t, 5.0, 28.0)
             if rw < (0.35 if (adtof_prob is not None and adtof_prob >= 0.55) else 0.45) * s_rms:
+                trace.record("stem", t, "toms", "snare_bleed", "rejected",rms=rw,snare=s_rms)
                 return None
         elif has_k:
             k_rms = _window_rms(audio["kick"], sr, t, 5.0, 28.0)
@@ -2186,7 +2238,10 @@ def _reroute_mix_snares(
     for h in tom_hits:
         sd = ev_mix.at(h.time_sec, "SD")
         if sd >= MIX_SNARE_MIN_SD and sd >= MIX_SNARE_OVER_TT * ev_mix.at(h.time_sec, "TT"):
-            if not _has_concurrent_hit(h.time_sec, st, 0.035):
+            covered = _has_concurrent_hit(h.time_sec, st, 0.035)
+            trace.record("hit",h.time_sec,h.voice,"mix_snare","rejected" if covered else "rerouted",
+                         target="SD",scores={"SD":sd,"TT":ev_mix.at(h.time_sec,"TT")})
+            if not covered:
                 snares.append(RawHit("snare", "SD", h.time_sec, h.peak, h.rms_win, h.vel, confidence=h.confidence))
             continue
         toms.append(h)
@@ -2932,6 +2987,46 @@ def _add_hihat_foot_closes(
         prev_bar = bar
 
 
+def _flag_contested_hits(bars, audio, raw_toms, low_toms, evidence, sr):
+    """Experimental review suggestions only. Never add a limb automatically."""
+    for bar in bars:
+        if bar.is_tacet:
+            continue
+        reasons = []
+        events = list(_all_bar_events(bar))
+        def near(t, voices):
+            return any(e.v in voices and e.time_sec is not None and abs(t-e.time_sec)<.045 for e in events)
+        if trace.experimental("D03"):
+            for t,pk,rms in raw_toms:
+                if not bar.start_sec <= t < bar.end_sec or not near(t, ("SD","SR")):
+                    continue
+                if near(t,("FT","T1","T2","BD")):
+                    continue
+                body = _window_rms(low_toms,sr,t+.020,15,20)
+                pre = _window_rms(low_toms,sr,t-.025,10,10)
+                snare = _window_rms(audio["snare"],sr,t,5,28)
+                if (pk >= .035 and body > 2*max(pre,.002) and rms > .3*snare
+                        and evidence.available and evidence.at(t,"TT") >= .14):
+                    reasons.append("鼓件衝突：小鼓與桶鼓可能同擊")
+                    trace.record("stem",t,"toms","unison","review",body=body)
+                    break
+        if trace.experimental("D04"):
+            for a,b in zip(bar.beat_times,bar.beat_times[1:]+[bar.end_sec]):
+                t = (a+b)/2
+                if near(t, ("CR","CR2","RC","RD","RB","HH","HO")):
+                    continue
+                cr = audio["crash"]
+                att = _window_rms(cr,sr,t+.012,10,14)
+                other = max(_window_rms(audio[k],sr,t+.012,10,14) for k in ("ride","hh"))
+                if att > max(.008,1.5*other) and _cym_attack_db(cr,sr,t) >= 9:
+                    reasons.append("反拍鈸起音，請比對延音")
+                    trace.record("stem",t,"crash","offbeat_rise","review",rms=att)
+                    break
+        if reasons:
+            bar.needs_review = True
+            bar.review_reason = " / ".join(filter(None,[bar.review_reason,*reasons]))
+
+
 def transcribe_drums(
     stems: dict[str, Path],
     bar_frames: list[dict],
@@ -3082,6 +3177,12 @@ def transcribe_drums(
     if progress_cb:
         progress_cb("Stage 3: 正在執行跨軌串音抑制與聲部細分 (T1/T2/FT, Open HH, Ride Bell)...", 0.55)
 
+    if trace.enabled():
+        for family, values in (("kick",raw_kick),("snare",raw_snare),("toms",raw_toms),("hh",raw_hh),
+                               ("ride",raw_ride),("crash",raw_crash)):
+            for t,pk,rw in values:
+                trace.record("stem",t,family,"onset","candidate",peak=pk,rms=rw,
+                             scores={k:ev.at(t,k) for k in ev._COL} if ev.available else {})
     all_hits: list[RawHit] = []
 
     # 0. Crash Roll / Roll Cym (causal crescendo cymbal swells)
@@ -3186,6 +3287,9 @@ def transcribe_drums(
     )
     _smooth_cymbal_consistency(bars, audio, bar_is_offbeat=bar_is_offbeat, sr=SR_ANALYSIS)
     _add_hihat_foot_closes(bars, bar_is_offbeat, ev)
+    if trace.experimental("D03") or trace.experimental("D04"):
+        _flag_contested_hits(bars, audio, raw_toms, y_toms_f, ev, SR_ANALYSIS)
+    trace.grid_snapshot(bars,"final")
     _enrich_sections(sections, bars)
 
     if progress_cb:

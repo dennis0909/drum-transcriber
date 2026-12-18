@@ -25,16 +25,21 @@ def instruments_ready(project_dir: Path) -> bool:
     return all((inst / f"{n}.wav").exists() for n in INSTRUMENT_STEMS)
 
 
-def render_metronome_wav(project_dir: Path) -> Path:
+def render_metronome_wav(project_dir: Path, origin: str = "song") -> Path:
     """Quarter-note clicks on the AI beat grid, beat 1 accented, same length/rate as the drum stem."""
     project_dir = Path(project_dir)
-    out = project_dir / "exports" / METRONOME_NAME
+    from app.pipeline.stage4_audio import timeline_origin
+    out = project_dir / "exports" / (METRONOME_NAME if origin == "song" else "click_bar.wav")
     score_path = project_dir / "score.json"
+    if origin not in ("song", "bar"):
+        raise ValueError("Unsupported time origin")
     if out.exists() and out.stat().st_mtime >= score_path.stat().st_mtime:
         return out
     info = sf.info(str(project_dir / "stems" / "drums.wav"))
     sr, n = info.samplerate, info.frames
     score = ScoreDocument.model_validate_json(score_path.read_text(encoding="utf-8"))
+    zero = timeline_origin(score, origin)
+    n = max(0, n - round(zero * sr))
     y = np.zeros(n, dtype=np.float32)
     dur = int(0.05 * sr)
     t = np.arange(dur) / sr
@@ -44,7 +49,7 @@ def render_metronome_wav(project_dir: Path) -> Path:
         False: (0.3 * np.sign(np.sin(2 * np.pi * 1000 * t)) * env).astype(np.float32),
     }
     for beat in score.beats:
-        i = int(round(beat.time_sec * sr))
+        i = int(round((beat.time_sec - zero) * sr))
         if 0 <= i < n:
             c = clicks[beat.is_downbeat][: n - i]
             y[i : i + len(c)] += c
@@ -85,6 +90,8 @@ def build_stems_pack(
 
     entries = pack_entries(project_dir)
     out = project_dir / "exports" / PACK_NAME
+    if origin not in ("song", "bar"):
+        raise ValueError("Unsupported time origin")
     if out.exists() and out.stat().st_mtime >= max(p.stat().st_mtime for p, _ in entries):
         return out
     if progress_cb:

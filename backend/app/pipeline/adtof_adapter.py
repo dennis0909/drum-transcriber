@@ -10,6 +10,8 @@ from typing import Optional
 
 import numpy as np
 
+from app.pipeline import event_trace as trace
+
 logger = logging.getLogger(__name__)
 
 # ADTOF LABELS_5 order: [35 (BD), 38 (SD), 47 (TT), 42 (HH), 49 (CY + RD)]
@@ -57,10 +59,16 @@ def _dedup_peaks_by_wait(
         return []
 
     kept: list[tuple[float, float]] = []
+    doubles = trace.experimental('D05')
     for t in sorted(times_sec):
         idx = int(np.clip(round(t * fps), 0, n_frames - 1))
         prob = float(probs[idx])
         if kept and (t - kept[-1][0]) < min_wait_sec:
+            if doubles and .038 <= t-kept[-1][0] and min(prob,kept[-1][1]) >= .3:
+                valley = probs[round(kept[-1][0]*fps)+1:idx]
+                if len(valley) and min(valley) < .35 * min(prob,kept[-1][1]):
+                    kept.append((float(t),prob))
+                    continue
             if prob > kept[-1][1]:
                 kept[-1] = (float(t), prob)
             continue
@@ -68,7 +76,7 @@ def _dedup_peaks_by_wait(
     return kept
 
 
-def _pick_peaks(adtof, act: np.ndarray, thresh_map: dict[str, float]) -> dict[str, list[tuple[float, float]]]:
+def _pick_peaks(adtof, act: np.ndarray, thresh_map: dict[str, float], source="drums") -> dict[str, list[tuple[float, float]]]:
     thresh_vec = [float(thresh_map[name]) for name in ADTOF_CLASS_ORDER]
     picker = adtof.PeakPicker(thresholds=thresh_vec, fps=ADTOF_FPS)
     picked_dict = picker.pick(act[None, :, :], labels=adtof.LABELS_5, label_offset=0)[0]
@@ -80,6 +88,14 @@ def _pick_peaks(adtof, act: np.ndarray, thresh_map: dict[str, float]) -> dict[st
             fps=ADTOF_FPS,
             min_wait_sec=MIN_WAIT_SEC[class_name],
         )
+        if trace.enabled():
+            kept = {t for t,_ in out[class_name]}
+            for t in picked_dict.get(int(midi_code), []):
+                idx = min(len(act)-1, max(0, round(float(t)*ADTOF_FPS)))
+                closest = min(kept,key=lambda u:abs(t-u),default=None)
+                trace.record(source,t,class_name,"peak_wait","passed" if t in kept else "merged",
+                             scores=dict(zip(ADTOF_CLASS_ORDER,map(float,act[idx]))),
+                             target=trace.key(source,closest,class_name) if closest is not None and t not in kept else None)
     return out
 
 
@@ -151,7 +167,7 @@ def run_adtof_on_drums(
 
     act = _load_cached_act(drums_path, cache_name) if use_cache else None
     if act is not None:
-        return AdtofOutput(peaks=_pick_peaks(adtof, act, thresh_map), act=act)
+        return AdtofOutput(peaks=_pick_peaks(adtof, act, thresh_map, "mix" if cache_name == MIX_ACT_CACHE_NAME else "drums"), act=act)
 
     try:
         import torch
@@ -190,7 +206,7 @@ def run_adtof_on_drums(
 
         if use_cache:
             _save_cached_act(drums_path, act, cache_name)
-        return AdtofOutput(peaks=_pick_peaks(adtof, act, thresh_map), act=act)
+        return AdtofOutput(peaks=_pick_peaks(adtof, act, thresh_map, "mix" if cache_name == MIX_ACT_CACHE_NAME else "drums"), act=act)
     except Exception as exc:
         logger.warning("ADTOF inference failed, falling back to DSP (%s)", exc, exc_info=True)
         return None

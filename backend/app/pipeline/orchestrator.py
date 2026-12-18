@@ -14,6 +14,7 @@ from app.models.score import ScoreDocument
 from app.pipeline.drum_track import drum_track_info, source_is_drums_only
 from app.pipeline.stage1_separate import CANONICAL_STEMS, separate_audio
 from app.pipeline.stage2_structure import analyze_structure, build_beat_points, sync_section_times
+from app.pipeline.event_trace import local_trace, experimental
 from app.pipeline.stage3_transcribe import transcribe_drums
 from app.pipeline.stage4_audio import export_audio_and_midi, normalize_drum_kit
 from app.pipeline.stage5_pdf import export_pdf
@@ -29,7 +30,7 @@ MODEL_CACHE_DIR = PROJECT_ROOT / "model_cache"
 ProgressCallback = Callable[[int, str, float], None]
 
 # Sources whose changes alter transcription output; stems (Stage 1) are cached inputs, Stages 4-5 are renders.
-PIPELINE_REV_SOURCES = ("stage2_structure.py", "stage3_transcribe.py", "adtof_adapter.py")
+PIPELINE_REV_SOURCES = ("stage2_structure.py", "stage3_transcribe.py", "adtof_adapter.py", "event_trace.py", "diagnostics.py")
 
 
 def pipeline_revision() -> str:
@@ -37,6 +38,7 @@ def pipeline_revision() -> str:
     digest = hashlib.sha1()
     for name in PIPELINE_REV_SOURCES:
         digest.update((Path(__file__).parent / name).read_bytes())
+    digest.update(",".join(r for r in ("D03","D04","D05") if experimental(r)).encode())
     return digest.hexdigest()[:12]
 
 
@@ -126,16 +128,17 @@ def run_full_pipeline(
     # Stage 3: 8+ Voice Transcription & Quantization
     attached = drum_track_info(project_dir)
     drums_only = attached is None and source_is_drums_only(stems_dir)
-    bars = transcribe_drums(
-        stems=stems,
-        bar_frames=bar_frames,
-        sections=sections,
-        beats_per_bar=meta.beats_per_bar,
-        progress_cb=_emit(3),
-        models_used_out=meta.models_used,
-        clean_drums=attached is not None or drums_only,
-        mix_audio=source_copy,
-    )
+    with local_trace(project_dir):
+        bars = transcribe_drums(
+            stems=stems,
+            bar_frames=bar_frames,
+            sections=sections,
+            beats_per_bar=meta.beats_per_bar,
+            progress_cb=_emit(3),
+            models_used_out=meta.models_used,
+            clean_drums=attached is not None or drums_only,
+            mix_audio=source_copy,
+        )
     # Stage 3 phase-aligns bar_frames onto the drum attacks in place; re-derive what Stage 2 built from them.
     beat_points = build_beat_points(bar_frames)
     sync_section_times(sections, bar_frames)

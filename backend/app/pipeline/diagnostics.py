@@ -180,3 +180,44 @@ def ambiguous_rate(score: ScoreDocument, thresh: float = 0.3) -> float:
                 total += 1
                 amb += int(abs(e.time_sec - grid_t) / max(slot_dur, 1e-4) > thresh)
     return amb / total if total else 0.0
+
+
+def explain_candidate(rows, seconds, voices, tolerance=.035):
+    """Look up nearby evidence, never label a missing detection as a rejected hit."""
+    nearby = [r for r in rows if r.get("voice") in voices and abs(r["time"]-seconds) <= tolerance]
+    if not nearby:
+        return "unknown" if any(r["outcome"] == "truncated" for r in rows) else "no_candidate"
+    for status in ("render_shadowed", "rerouted", "merged", "rejected"):
+        if any(r["outcome"] == status for r in nearby):
+            return status
+    if any(r["rule"] == "final" for r in nearby):
+        return "kept"
+    return "unresolved"
+
+
+def review_risks(bars):
+    """Separate coverage from timing. Flag omissions, never invent a hit."""
+    for i, bar in enumerate(bars):
+        if bar.is_tacet:
+            continue
+        def voices(b):
+            return Counter(e.v for sl in b.grid_16 + [s for g in b.tuplets for s in g.hits] for e in sl)
+        counts = voices(bar)
+        reason = ""
+        if not counts:
+            bar.confidence = min(.4, bar.confidence)
+            reason = "非休止空節，請比對原鼓或確認停拍"
+        elif bar.section_code and not bar.cue:
+            # Compare equivalent positions, not arbitrary sparse fills.
+            peers = [voices(bars[j]) for j in (i-4,i+4)
+                     if 0 <= j < len(bars) and not bars[j].is_tacet
+                     and bars[j].section_code == bar.section_code and not bars[j].cue]
+            if len(peers) == 2:
+                missing = [v for v,n in (peers[0] & peers[1]).items()
+                           if n >= 3 and counts[v] == 0]
+                if missing:
+                    reason = "重複樂句缺少 " + "／".join(missing) + "，可能是刻意留白"
+        if reason:
+            bar.needs_review = True
+            if reason not in bar.review_reason:
+                bar.review_reason = " / ".join(filter(None,[bar.review_reason,reason]))

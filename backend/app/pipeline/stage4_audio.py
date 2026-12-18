@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import bisect
+import io
 import logging
 import math
 import shutil
@@ -452,8 +454,15 @@ def _load_kit_layers(
     return res
 
 
-def _collect_timed_events(score: ScoreDocument) -> list[tuple[float, HitEvent]]:
+def timeline_origin(score: ScoreDocument, origin: str = "song") -> float:
+    if origin not in {"song", "bar"}:
+        raise ValueError("origin must be song or bar")
+    return score.bars[0].start_sec if origin == "bar" and score.bars else 0.0
+
+
+def _collect_timed_events(score: ScoreDocument, origin: str = "song") -> list[tuple[float, HitEvent]]:
     """Convert quantized grid_16 and tuplets into exact audio timestamps following tempo curve."""
+    zero = timeline_origin(score, origin)
     events: list[tuple[float, HitEvent]] = []
     for bar in score.bars:
         if bar.is_tacet:
@@ -473,7 +482,7 @@ def _collect_timed_events(score: ScoreDocument) -> list[tuple[float, HitEvent]]:
             frac = (slot_idx % 4) / 4.0
             t = _beat_frac_to_sec(b, frac)
             for ev in slot_hits:
-                events.append((t, ev))
+                events.append((t - zero, ev))
 
         for tg in bar.tuplets:
             for k, slot_hits in enumerate(tg.hits):
@@ -481,7 +490,7 @@ def _collect_timed_events(score: ScoreDocument) -> list[tuple[float, HitEvent]]:
                     continue
                 t = _beat_frac_to_sec(tg.beat, k / tg.division)
                 for ev in slot_hits:
-                    events.append((t, ev))
+                    events.append((t - zero, ev))
 
     events.sort(key=lambda pair: pair[0])
     return events
@@ -635,82 +644,78 @@ def _render_drums_wav(
     sf.write(str(out_wav), buf, SR_OUT, subtype="PCM_16")
 
 
-def _export_midi(score: ScoreDocument, out_mid: Path, drum_kit: str = DEFAULT_DRUM_KIT) -> None:
-    """Export standard GM Channel 10 MIDI with per-bar Tempo Map for zero timing drift."""
-    tpb = 480
+def midi_bytes(score: ScoreDocument, origin: str = "song", drum_kit: Optional[str] = None) -> bytes:
+    """Type 0, GM 10. Anchor every beat to the same seconds as the synth."""
+    zero = timeline_origin(score, origin)
+    tpb = 960
     mid = mido.MidiFile(type=0, ticks_per_beat=tpb)
-    track = mido.MidiTrack()
-    mid.tracks.append(track)
+    track = mid.add_track()
+    num, den = map(int, score.meta.time_signature.split("/"))
+    track.append(mido.MetaMessage("time_signature", numerator=num, denominator=den))
+    kit = DRUM_KIT_BY_ID[normalize_drum_kit(drum_kit or score.meta.drum_kit)]
+    track.append(mido.Message("program_change", channel=9, program=int(kit["midi_program"])))
+    events = []
+    anchors = []
+    ticks = []
+    tempos = []
+    cursor = 0
+    elapsed = 0.0
 
-    beats_per_bar = score.meta.beats_per_bar
-    num, den = (int(x) for x in score.meta.time_signature.split("/"))
-    track.append(mido.MetaMessage("time_signature", numerator=num, denominator=den, time=0))
-    midi_prog = int(DRUM_KIT_BY_ID[normalize_drum_kit(drum_kit)]["midi_program"])
-    track.append(mido.Message("program_change", channel=9, program=midi_prog, time=0))
+    def interval(start, end, length):
+        nonlocal cursor, elapsed
+        if end <= start or length <= 0:
+            raise ValueError("Non-monotonic beat map")
+        # Compensate previous microsecond rounding at the next anchor.
+        tempo = round((end - zero - elapsed) * 1e6 * tpb / length)
+        if not 1 <= tempo <= 0xffffff:
+            raise ValueError("Tempo outside MIDI range")
+        anchors.append(start - zero)
+        ticks.append(cursor)
+        tempos.append(tempo)
+        events.append((cursor, 0, mido.MetaMessage("set_tempo", tempo=tempo)))
+        elapsed += length * tempo / (tpb * 1e6)
+        cursor += length
 
-    # Build timeline of absolute ticks across ALL bars (including tacet bars!)
-    scheduled: list[tuple[int, int, mido.Message | mido.MetaMessage]] = []
-    cur_tick = 0
-
+    last = zero
     for bar in score.bars:
-        bar_dur = max(0.2, bar.end_sec - bar.start_sec)
-        tempo_us = int(round((bar_dur / beats_per_bar) * 1_000_000))
-        scheduled.append((cur_tick, 0, mido.MetaMessage("set_tempo", tempo=tempo_us, time=0)))
+        times = [*bar.beat_times, bar.end_sec]
+        if not bar.beat_times or times[0] < last - 1e-5:
+            raise ValueError("Missing or overlapping beat times")
+        if times[0] > last + 1e-5:
+            # Preserve pickups and gaps exactly without adding them twice.
+            gap = times[0] - last
+            interval(last, times[0], max(1, round(gap * tpb / 0.5)))
+        for a, b in zip(times, times[1:]):
+            interval(a, b, round(tpb * 4 / den))
+        last = bar.end_sec
 
-        if not bar.is_tacet:
-            for slot_idx, slot_hits in enumerate(bar.grid_16):
-                if not slot_hits:
-                    continue
-                tick_on = cur_tick + slot_idx * (tpb // 4)
-                tick_off = tick_on + 60
-                for ev in slot_hits:
-                    note = GM_DRUM_MAP.get(ev.v, 38)
-                    vel = int(np.clip(ev.vel, 1, 127))
-                    if ev.v == "RC":
-                        # Emit crescendo 32nd-note crash roll across the beat
-                        v_lo = max(28, vel - 55)
-                        v_hi = min(120, vel + 10)
-                        for r_i in range(8):
-                            r_on = tick_on + r_i * 55
-                            r_off = r_on + 40
-                            r_vel = int(round(v_lo + (v_hi - v_lo) * (r_i / 7.0)))
-                            scheduled.append((r_on, 1, mido.Message("note_on", channel=9, note=note, velocity=r_vel, time=0)))
-                            scheduled.append((r_off, 2, mido.Message("note_off", channel=9, note=note, velocity=0, time=0)))
-                        continue
-                    if ev.v == "SG":
-                        vel = min(vel, 48)
-                    scheduled.append((tick_on, 1, mido.Message("note_on", channel=9, note=note, velocity=vel, time=0)))
-                    scheduled.append((tick_off, 2, mido.Message("note_off", channel=9, note=note, velocity=0, time=0)))
+    for t, hit in _collect_timed_events(score, origin):
+        i = max(0, bisect.bisect_right(anchors, t) - 1)
+        start = ticks[i] + round((t - anchors[i]) * tpb * 1e6 / tempos[i])
+        note = GM_DRUM_MAP.get(hit.v, 38)
+        count = 8 if hit.v == "RC" else 1
+        for j in range(count):
+            tick = start + j * (tpb // 8)
+            velocity = min(hit.vel, 48) if hit.v == "SG" else hit.vel
+            if count > 1:
+                lo, hi = max(28, velocity - 55), min(120, velocity + 10)
+                velocity = round(lo + (hi - lo) * j / 7)
+            events.append((tick, 2, mido.Message("note_on", channel=9, note=note, velocity=velocity)))
+            events.append((tick + tpb // 12, 1, mido.Message("note_off", channel=9, note=note, velocity=0)))
+    end = max(cursor, max((tick for tick, _, _ in events), default=0))
+    events.append((end, 3, mido.MetaMessage("end_of_track")))
+    prev = 0
+    for tick, _, msg in sorted(events, key=lambda e: e[:2]):
+        track.append(msg.copy(time=tick - prev))
+        prev = tick
+    buf = io.BytesIO()
+    mid.save(file=buf)
+    return buf.getvalue()
 
-            for tg in bar.tuplets:
-                step_ticks = tpb / tg.division
-                for k, slot_hits in enumerate(tg.hits):
-                    if not slot_hits:
-                        continue
-                    tick_on = cur_tick + int(round(tg.beat * tpb + k * step_ticks))
-                    tick_off = tick_on + 50
-                    for ev in slot_hits:
-                        note = GM_DRUM_MAP.get(ev.v, 38)
-                        vel = int(np.clip(ev.vel, 1, 127))
-                        if ev.v == "SG":
-                            vel = min(vel, 48)
-                        scheduled.append((tick_on, 1, mido.Message("note_on", channel=9, note=note, velocity=vel, time=0)))
-                        scheduled.append((tick_off, 2, mido.Message("note_off", channel=9, note=note, velocity=0, time=0)))
 
-        cur_tick += beats_per_bar * tpb
-
-    # Anchor end_of_track to cover full song duration
-    scheduled.append((cur_tick, 3, mido.MetaMessage("end_of_track", time=0)))
-    scheduled.sort(key=lambda item: (item[0], item[1]))
-
-    last_tick = 0
-    for abs_tick, _, msg in scheduled:
-        delta = max(0, abs_tick - last_tick)
-        msg.time = delta
-        track.append(msg)
-        last_tick = abs_tick
-
-    mid.save(str(out_mid))
+def _export_midi(score: ScoreDocument, out_mid: Path, drum_kit: str = DEFAULT_DRUM_KIT,
+                 origin: str = "song") -> None:
+    out_mid.write_bytes(midi_bytes(score, origin, drum_kit))
 
 
 def _run_ffmpeg_mix(cmd: list[str]) -> None:

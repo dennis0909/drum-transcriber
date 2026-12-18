@@ -30,7 +30,7 @@ from app.pipeline.stems_pack import instruments_ready, pack_entries, render_metr
 from app.api.library_store import VALID_SONG_ID_RE, load_library_state, remove_song_from_library
 from app.models.score import BarData, ScoreDocument
 from app.pipeline.orchestrator import _find_source_audio, re_export_project, re_synth_project, write_score_atomic
-from app.pipeline.stage4_audio import is_valid_drum_kit, list_drum_kits
+from app.pipeline.stage4_audio import is_valid_drum_kit, list_drum_kits, midi_bytes
 from app.pipeline.stage5_pdf import render_score_systems_payload
 
 router = APIRouter(prefix="/songs", tags=["songs"])
@@ -637,15 +637,24 @@ async def download_export(
     song_id: str,
     kind: Literal["pdf", "midi", "compare_mp3", "backing_plus_mp3", "html", "stems_pack"],
     download: int = Query(0),
-) -> FileResponse:
+    origin: Literal["song", "bar"] = Query("song"),
+) -> Response:
     project_dir = _safe_project_dir(song_id)
     _require_exports(project_dir)
     score = _load_score(project_dir)
     title_clean = re.sub(r'[\\/:*?"<>|]+', "_", score.meta.title).strip() or song_id
 
+    if kind == "midi":
+        # Older libraries may have only bar-relative exports. Never serve
+        # one of those labelled as song-relative or modify an existing file.
+        content = await run_in_threadpool(midi_bytes, score, origin)
+        headers = {"Cache-Control": "no-store"}
+        if download:
+            name = quote(f"{title_clean}_{origin}.mid", safe="")
+            headers["Content-Disposition"] = f"attachment; filename=drums-{origin}.mid; filename*=UTF-8''{name}"
+        return Response(content, media_type="audio/midi", headers=headers)
     mapping = {
         "pdf": ("drum_score.pdf", "application/pdf", f"{title_clean}_爵士鼓譜.pdf"),
-        "midi": ("drums.mid", "audio/midi", f"{title_clean}_鼓組.mid"),
         "compare_mp3": ("compare_mix.mp3", "audio/mpeg", f"{title_clean}_左原曲右採譜.mp3"),
         "backing_plus_mp3": ("backing_plus_drums.mp3", "audio/mpeg", f"{title_clean}_無鼓伴奏加採譜鼓.mp3"),
         "html": ("drum_score.html", "text/html", f"{title_clean}_鼓譜.html"),

@@ -197,11 +197,13 @@ function StemFilesDialog({
 }
 
 function ExportMenu({
+  lead,
   songId,
   compact,
   stemsJob,
   onOpenStems,
 }: {
+  lead: number;
   songId: string;
   compact: boolean;
   stemsJob: JobState | null;
@@ -239,7 +241,11 @@ function ExportMenu({
             </a>
             <a href={exportUrl(songId, "midi", true)} className={item}>
               <Music className="w-3.5 h-3.5 text-amber-300" />
-              MIDI（含速度變化）
+              MIDI · 原曲起點（保留 {lead.toFixed(3)} 秒前導）
+            </a>
+            <a href={exportUrl(songId, "midi", true) + "&origin=bar"} className={item}>
+              <Music className="w-3.5 h-3.5 text-amber-300" />
+              MIDI · 第 1 小節起點（編曲）
             </a>
             <a href={exportUrl(songId, "compare_mp3", true)} className={item}>
               <Headphones className="w-3.5 h-3.5 text-emerald-300" />
@@ -1139,6 +1145,7 @@ export function App() {
                           重試匯出與重繪
                         </button>
                       ) : <ExportMenu
+                        lead={score.bars[0]?.start_sec ?? 0}
                         songId={selectedId}
                         compact={isMobileUI}
                         stemsJob={stemsJob && stemsJob.project_id === selectedId ? stemsJob : null}
