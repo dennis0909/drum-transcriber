@@ -32,3 +32,23 @@ test("U07 bounded decoded buffers coalesce, evict and reject stale work",async()
   await assert.rejects(request)
   assert.equal(cache.size,0)
 })
+test('a single long preset survives replay without growing the multi-track cache', async () => {
+  const cache = new DecodeCache()
+  const url = 'data:application/octet-stream,pcm'
+  let calls = 0
+  const ctx = {async decodeAudioData() {
+    calls++
+    return {length: 48000 * 358, numberOfChannels: 2}
+  }}
+  const first = await cache.load('preset', url, ctx, true)
+  assert.equal(await cache.load('preset', url, ctx, true), first)
+  assert.equal(calls, 1)
+  await cache.load('second', url, ctx, true)
+  assert.deepEqual([...cache.keys()], ['second'])
+  await cache.load('small', url, {async decodeAudioData(){ return {length:100,numberOfChannels:1} }})
+  assert.deepEqual([...cache.keys()], ['small'])
+  await cache.load('huge', url, {async decodeAudioData(){ return {length:48000*450,numberOfChannels:2} }}, true)
+  assert.equal(cache.has('huge'),false)
+  cache.clear()
+  assert.equal(cache.size,0)
+})

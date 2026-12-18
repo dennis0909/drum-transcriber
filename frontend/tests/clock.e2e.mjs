@@ -125,3 +125,66 @@ test('one loop shortcut starts the requested count-in and cancellation silences 
     [...window.cancelled].filter(n => n instanceof OscillatorNode).length >= 5,
   ]), [1,5,true,true])
 })
+
+for (const cancel of [false,true]) test('stream advances while Click decodes, cancel=' + cancel, async t => {
+  const p = await setup(t)
+  await p.evaluate(() => {
+    const decode = AudioContext.prototype.decodeAudioData
+    AudioContext.prototype.decodeAudioData = async function(bytes) {
+      await new Promise(resolve => { window.allowDecode = resolve })
+      return decode.call(this, bytes)
+    }
+  })
+  await play(p).click()
+  await p.waitForFunction(pos => document.querySelector('audio').currentTime > pos + .1, start)
+  await click(p)
+  await p.waitForFunction(() => window.allowDecode !== undefined)
+  const pos = await p.locator('audio').evaluate(a => a.currentTime)
+  await p.waitForFunction(t => document.querySelector('audio').currentTime > t + .25, pos)
+  assert.equal(await p.evaluate(() => window.clicks.length), 0)
+  if (cancel) await click(p)
+  await p.evaluate(() => window.allowDecode())
+  if (cancel) {
+    await p.waitForTimeout(450)
+    assert.deepEqual(await p.evaluate(() => [window.clicks.length,window.tracks.length,document.querySelector('audio').paused]),[0,0,false])
+  } else {
+    await p.waitForFunction(() => window.tracks.length && window.clicks.length)
+    assert.ok(await p.evaluate(t => document.querySelector('audio').paused && window.tracks[0].offset >= t + .25, pos))
+  }
+})
+
+test('play shares the preset decode started on enabling Click', async t => {
+  const p = await setup(t)
+  await p.evaluate(() => {
+    const decode = AudioContext.prototype.decodeAudioData
+    window.decodeCount = 0
+    AudioContext.prototype.decodeAudioData = async function(bytes) {
+      window.decodeCount++
+      return decode.call(this, bytes)
+    }
+  })
+  await click(p)
+  await p.waitForFunction(() => window.decodeCount === 1)
+  await play(p).click()
+  await p.waitForFunction(() => window.clicks.length)
+  assert.equal(await p.evaluate(() => window.decodeCount), 1)
+})
+
+test('decoding failure when enabling Click leaves original stream running and allows retry', async t => {
+  const p = await setup(t)
+  await play(p).click()
+  await p.waitForFunction(pos => document.querySelector('audio').currentTime > pos + .1, start)
+  await p.evaluate(() => {
+    const decode = AudioContext.prototype.decodeAudioData
+    AudioContext.prototype.decodeAudioData = async function() {
+      AudioContext.prototype.decodeAudioData = decode
+      throw new Error('decode rejected')
+    }
+  })
+  await click(p)
+  await p.getByRole('alert').waitFor()
+  assert.equal(await p.locator('audio').evaluate(a => a.paused), false)
+  await click(p)
+  await p.waitForFunction(() => window.clicks.length && window.tracks.length)
+  assert.equal(await p.getByRole('alert').count(), 0)
+})

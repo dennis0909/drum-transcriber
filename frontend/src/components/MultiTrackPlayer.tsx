@@ -494,7 +494,7 @@ function TransportReadout({ score, compact, busy }: { score: ScoreDocument; comp
     return (
       <div className="min-w-0 pl-0.5">
         <div className="text-[11px] font-mono font-bold text-white leading-tight tabular-nums">{fmtClock(tenths / 10)}</div>
-        <div className="text-[10px] font-mono text-sky-300 truncate">{busy ? "同步載入中..." : `Bar ${barNum}·B${beatNum}`}</div>
+        <div className="text-[10px] font-mono text-sky-300 truncate">{busy ? "準備音軌中…" : `Bar ${barNum}·B${beatNum}`}</div>
       </div>
     );
   }
@@ -502,7 +502,7 @@ function TransportReadout({ score, compact, busy }: { score: ScoreDocument; comp
     <div className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 font-mono text-xs flex items-center gap-3 tabular-nums">
       <span className="text-white font-bold">{fmtClock(tenths / 10)}</span>
       <span className="text-slate-600">|</span>
-      <span className="text-sky-300 font-semibold">{busy ? "同步載入中..." : `Bar ${barNum} · Beat ${beatNum}`}</span>
+      <span className="text-sky-300 font-semibold">{busy ? "準備音軌中…" : `Bar ${barNum} · Beat ${beatNum}`}</span>
     </div>
   );
 }
@@ -865,7 +865,14 @@ export function MultiTrackPlayer({
     const rev = spec.usesSynth ? synthRevRef.current : 0;
     const curSong = songIdRef.current;
     const cacheKey = `${curSong}:preset:${mode}:${rev}`;
-    return buffersRef.current.load(cacheKey,presetTrackUrl(mode,curSong,rev),ctx);
+    return buffersRef.current.load(cacheKey,presetTrackUrl(mode,curSong,rev),ctx,true);
+  }
+
+  function warmPreset(ctx: AudioContext) {
+    const mode = playModeRef.current;
+    if (mode === "custom" || webAudioRef.current) return;
+    // User-selected only. A foreground play will share this promise or retry.
+    void ensureDecodedPresetBuffer(mode, ctx).catch(() => {});
   }
 
   function prepareClock(offsetSec: number) {
@@ -893,8 +900,9 @@ export function MultiTrackPlayer({
     }, e => triggerMetronomeClick(e.level, metro.volume, metro.pan, e.at));
   }
 
-  function leadTime() {
-    return 0.06 + Math.max(0, -clickOffsetMsRef.current / 1000);
+  function leadTime(nativePreset = false) {
+    // Stretched audio and multi-track mixes need more setup time.
+    return (nativePreset ? 0.02 : 0.06) + Math.max(0, -clickOffsetMsRef.current / 1000);
   }
 
   function scheduleCustomTracksAt(
@@ -986,12 +994,10 @@ export function MultiTrackPlayer({
     }
   }
 
-  async function startPresetWebAudio(offsetSec: number) {
+  async function startPresetWebAudio(offsetSec: number, followStream: boolean) {
     if (playModeRef.current === "custom") return;
     const mode = playModeRef.current;
-    singleAudioRef.current?.pause();
     const session = ++playSessionRef.current;
-    const clamped = Math.max(0, Math.min(offsetSec, Math.max(0, durationRef.current - 0.02)));
 
     const ctx = ensureAudioContext();
     if (ctx.state !== "running") {
@@ -1001,7 +1007,7 @@ export function MultiTrackPlayer({
 
     const rev = PRESET_SPECS[mode].usesSynth ? synthRevRef.current : 0;
     const cached = buffersRef.current.has(`${songIdRef.current}:preset:${mode}:${rev}`);
-    if (!cached) {
+    if (!cached && !followStream) {
       setLoadingCustom(true);
     }
 
@@ -1009,8 +1015,16 @@ export function MultiTrackPlayer({
       const buf = await ensureDecodedPresetBuffer(mode, ctx);
       if (playSessionRef.current !== session) return;
 
-      if (ctx.state !== "running") return failedPlayback();
-      const startAt = ctx.currentTime + leadTime();
+      if (ctx.state !== "running") throw new Error("AudioContext unavailable");
+      if (followStream) {
+        // While decoding, let the original stream advance without Click.
+        // Only take over at its latest position if the request is still live.
+        if (!isMetronomeAudible(channelsRef.current) || !isPlayingRef.current || webAudioRef.current) return;
+        offsetSec = getCurrentClockSec();
+        prepareClock(offsetSec);
+      }
+      const clamped = Math.max(0, Math.min(offsetSec, Math.max(0, durationRef.current - 0.02)));
+      const startAt = ctx.currentTime + leadTime(!isSlowRate(playbackRateRef.current));
       schedulePresetTrackAt(ctx, buf, startAt, clamped, playbackRateRef.current);
       scheduleClicks(clamped, startAt, playbackRateRef.current);
       isPlayingRef.current = true;
@@ -1022,16 +1036,25 @@ export function MultiTrackPlayer({
     }
   }
 
-  function startWebAudioAt(offsetSec: number, chs: ChannelConfig[]) {
-    prepareClock(offsetSec);
+  function startWebAudioAt(offsetSec: number, chs: ChannelConfig[], followStream = false) {
+    if (!followStream) prepareClock(offsetSec);
     intent.current = true;
     setStarting(true);
     const operation = playModeRef.current === "custom"
       ? startCustomWebAudio(offsetSec, chs)
-      : startPresetWebAudio(offsetSec);
+      : startPresetWebAudio(offsetSec, followStream);
     const token = playSessionRef.current;
     return operation.catch(() => {
-      if (token === playSessionRef.current) failedPlayback();
+      if (token !== playSessionRef.current) return;
+      if (followStream && !webAudioRef.current && isPlayingRef.current) {
+        if (!isMetronomeAudible(channelsRef.current)) return;
+        const muted = channelsRef.current.map(c => c.key === "metronome" ? { ...c, muted: true } : c);
+        channelsRef.current = muted;
+        setChannels(muted);
+        setPlayError("Click 載入失敗，原曲繼續播放。請再開啟一次 Click。");
+        return;
+      }
+      failedPlayback();
     }).finally(() => {
       if (token === playSessionRef.current) setStarting(false);
     });
@@ -1951,7 +1974,7 @@ export function MultiTrackPlayer({
           cur = lr.startSec + Math.max(0, cur - lr.endSec) % (lr.endSec - lr.startSec);
           const cached = loopBuffer.current;
           const ctx = audioCtxRef.current;
-          if (cached && cached.mode === playModeRef.current && cached.rev === synthRevRef.current &&
+          if (!isMetronomeAudible(channelsRef.current) && cached && cached.mode === playModeRef.current && cached.rev === synthRevRef.current &&
               ctx?.state === "running" && playbackRateRef.current === 1) {
             el.pause();
             mediaListeners.current?.abort();
@@ -2013,6 +2036,7 @@ export function MultiTrackPlayer({
       void startWebAudioAt(savedTime, nextChannels);
     } else {
       loadSingleAudioUrl(presetTrackUrl(preset, songId, synthRev), savedTime, wasPlaying);
+      if (isMetronomeAudible(nextChannels)) warmPreset(ensureAudioContext());
     }
   }
 
@@ -2026,10 +2050,13 @@ export function MultiTrackPlayer({
       if (!isMetronomeAudible(nextChannels)) queue.current.cancel("mute");
       if (isMetronomeAudible(nextChannels)) {
         if (!webAudioRef.current && (isPlayingRef.current || intent.current)) {
-          void startWebAudioAt(getCurrentClockSec(), nextChannels);
+          setPlayError("");
+          const follow = isPlayingRef.current && playModeRef.current !== "custom";
+          void startWebAudioAt(getCurrentClockSec(), nextChannels, follow);
           return;
         }
         const ctx = ensureAudioContext();
+        warmPreset(ctx);
         if (ctx.state !== "running") void ctx.resume().catch(() => setPlayError("無法啟動節拍器，請檢查音訊權限。"));
       }
       return;
@@ -2494,7 +2521,7 @@ export function MultiTrackPlayer({
               : "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
           }`}
         >
-          {busy ? "同步載入中..." : playMode === "custom" ? "自訂多軌" : "同步混音"}
+          {busy ? "準備音軌中…" : playMode === "custom" ? "自訂多軌" : "同步混音"}
         </span>
       </span>
       {PRESET_ORDER.map((presetKey) => {
