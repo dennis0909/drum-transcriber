@@ -37,12 +37,10 @@ for (const [bar, delayAt] of [[24, 340], [5, 340], [24, 1780]]) {
     await p.locator('.overflow-x-auto div[title^="Bar '+bar+' "]').first().click()
     await p.evaluate(start => {
       const raf = window.requestAnimationFrame.bind(window)
-      const audio = document.querySelector('audio')
-      const initial = audio.currentTime
       window.held = 0
       let until = null
       window.requestAnimationFrame = fn => raf(function deliver(ts) {
-        if (until === null && window.starts.length && (audio.currentTime-initial)*1000 >= start)
+        if (until === null && window.starts.length && (window.tap.context.currentTime-window.starts[0])*1000 >= start)
           until = ts + 210
         if (until !== null && ts < until) {
           window.held++
