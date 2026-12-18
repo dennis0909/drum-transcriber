@@ -26,7 +26,10 @@ const RATE_STOPS = [0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
 const MIN_RATE = RATE_STOPS[0];
 const MOBILE_SPEED_CYCLE = [1.0, 0.8, 0.6, 0.5, 0.25];
 // Bound the amount of queued audio when changing tempo or stopping.
-const METRO_LOOKAHEAD_SEC = 0.08;
+// A UI frame can be delayed independently of the audio clock. Queue enough
+// audio to cover a brief main-thread stall, cancelling on transport changes.
+const METRO_LOOKAHEAD_SEC = 0.26;
+const TRANSPORT_POLL_MS = 15;
 
 const MIX_RELOAD_DEBOUNCE_MS = 600;
 
@@ -571,7 +574,6 @@ export function MultiTrackPlayer({
   const mixReloadTimerRef = useRef<number | null>(null);
   const prevRateRef = useRef(playbackRate);
 
-  const rafRef = useRef<number | null>(null);
   const queue = useRef(new ClickQueue());
   const lap = useRef(0);
   const trainerTarget = useRef<number | null>(null);
@@ -1947,14 +1949,13 @@ export function MultiTrackPlayer({
     return () => { stale = true; loopBuffer.current = null; };
   }, [isPlaying, loopRange, playMode, playbackRate, synthRev]);
 
-  // Animation loop: shared clock, A-B loop and look-ahead metronome scheduling
+  // Schedule against media / AudioContext time, even if rendering is throttled.
+  // Keep loop transitions and ClickQueue in a single transport callback.
   useEffect(() => {
-    if (!isPlaying) {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      return;
-    }
+    if (!isPlaying) return;
 
     const tick = () => {
+      if (!isPlayingRef.current) return;
       const lr = loopRef.current;
       let cur = 0;
 
@@ -1976,8 +1977,6 @@ export function MultiTrackPlayer({
         const el = singleAudioRef.current;
         if (!el) return;
         if (pendingPresetSeekRef.current !== null && el.readyState < 1) {
-          playbackClock.set(pendingPresetSeekRef.current);
-          rafRef.current = requestAnimationFrame(tick);
           return;
         }
         cur = el.currentTime || 0;
@@ -2023,14 +2022,19 @@ export function MultiTrackPlayer({
           offset: clickOffsetMsRef.current / 1000, ahead: METRO_LOOKAHEAD_SEC, loop: lr,
         }, e => triggerMetronomeClick(e.level, metro.volume, metro.pan, e.at));
       }
-
-      playbackClock.set(cur);
-      rafRef.current = requestAnimationFrame(tick);
     };
 
-    rafRef.current = requestAnimationFrame(tick);
+    tick();
+    const timer = window.setInterval(tick, TRANSPORT_POLL_MS);
+    let frame: number;
+    const draw = () => {
+      if (isPlayingRef.current) playbackClock.set(getCurrentClockSec());
+      frame = requestAnimationFrame(draw);
+    };
+    frame = requestAnimationFrame(draw);
     return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      window.clearInterval(timer);
+      cancelAnimationFrame(frame);
     };
   }, [isPlaying]);
 
