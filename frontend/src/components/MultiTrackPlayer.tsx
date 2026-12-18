@@ -398,13 +398,13 @@ function BeatIndicator({
       if (lit) {
         cls =
           beatNum === 1
-            ? "bg-rose-500 border-rose-200 shadow-[0_0_14px_rgba(244,63,94,0.95)] scale-115"
-            : "bg-emerald-400 border-emerald-200 shadow-[0_0_12px_rgba(52,211,153,0.95)] scale-110";
+            ? "bg-rose-500 border-rose-200 shadow-[0_0_18px_rgba(244,63,94,0.95)] scale-115"
+            : "bg-emerald-400 border-emerald-200 shadow-[0_0_16px_rgba(52,211,153,0.95)] scale-110";
       }
       return (
         <span
           key={beatNum}
-          className={`inline-block rounded-full border transition-all duration-75 ${compact ? "w-3.5 h-3.5" : "w-4 h-4"} ${cls}`}
+          className={`inline-block rounded-full border-2 transition-all duration-75 ${compact ? "w-5 h-5" : "w-6 h-6"} ${cls}`}
         />
       );
     }
@@ -412,18 +412,18 @@ function BeatIndicator({
     let cls = "bg-slate-900/90 text-slate-500 border-slate-700/80";
     if (lit) {
       if (beatNum === 1) {
-        cls = "bg-amber-400 text-slate-950 border-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.95)] scale-110";
+        cls = "bg-amber-400 text-slate-950 border-amber-200 shadow-[0_0_16px_rgba(251,191,36,0.95)] scale-110";
       } else if (countInLed) {
-        cls = "bg-violet-400 text-slate-950 border-violet-200 shadow-[0_0_10px_rgba(167,139,250,0.95)] scale-105";
+        cls = "bg-violet-400 text-slate-950 border-violet-200 shadow-[0_0_16px_rgba(167,139,250,0.95)] scale-105";
       } else {
-        cls = "bg-sky-400 text-slate-950 border-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.95)] scale-105";
+        cls = "bg-sky-400 text-slate-950 border-sky-200 shadow-[0_0_16px_rgba(56,189,248,0.95)] scale-105";
       }
     }
     return (
       <span
         key={beatNum}
-        className={`inline-flex items-center justify-center rounded-full border font-mono font-bold transition-transform duration-75 ${
-          compact ? "w-4 h-4 text-[9px]" : "w-5 h-5 text-[10px]"
+        className={`inline-flex items-center justify-center rounded-full border-2 font-mono font-bold transition-transform duration-75 ${
+          compact ? "w-6 h-6 text-xs" : "w-7 h-7 text-sm"
         } ${cls}`}
       >
         {beatNum}
@@ -431,17 +431,19 @@ function BeatIndicator({
     );
   });
 
+  const lampsGap = compact ? "gap-1.5" : "gap-2";
+
   return (
     <div
-      className={`inline-flex items-center gap-1 rounded-lg bg-slate-950 border transition ${
+      className={`inline-flex items-center ${lampsGap} rounded-lg bg-slate-950 border transition ${
         metronomeOn ? "border-violet-500/45" : "border-slate-800"
-      } ${compact ? "px-1.5 py-0.5" : "px-2 py-1"}`}
+      } ${compact ? "px-2 py-1" : "px-2.5 py-1.5"}`}
       aria-label="節拍燈號"
     >
       {countInLed && (
         <span
           className={`font-mono font-bold rounded bg-violet-500/20 text-violet-200 border border-violet-400/50 mr-0.5 whitespace-nowrap ${
-            compact ? "px-1 py-0.5 text-[9px]" : "px-1.5 py-0.5 text-[10px]"
+            compact ? "px-1.5 py-0.5 text-[10px]" : "px-1.5 py-0.5 text-[11px]"
           }`}
         >
           預備 {countInLed.bar}/{countInLed.totalBars}
@@ -453,18 +455,18 @@ function BeatIndicator({
           onClick={onCycleLedStyle}
           title="點擊切換 1234 / 紅綠綠綠"
           aria-label="切換節拍燈號樣式"
-          className="flex items-center gap-1 cursor-pointer"
+          className={`flex items-center ${lampsGap} cursor-pointer`}
         >
           {lamps}
         </button>
       ) : (
-        <div className="flex items-center gap-1">{lamps}</div>
+        <div className={`flex items-center ${lampsGap}`}>{lamps}</div>
       )}
       {onToggleMetronome && (
         <button
           type="button"
           onClick={onToggleMetronome}
-          className={`ml-0.5 w-2 h-2 rounded-full transition cursor-pointer ${
+          className={`ml-0.5 w-2.5 h-2.5 rounded-full transition cursor-pointer ${
             metronomeOn ? "bg-violet-400 shadow-[0_0_6px_rgba(167,139,250,0.9)]" : "bg-slate-700 hover:bg-slate-500"
           }`}
           title={metronomeOn ? "點擊關閉 Click 聲音" : "點擊開啟 Click 聲音"}
