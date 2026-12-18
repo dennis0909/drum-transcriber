@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Optional
 
+from app.pipeline.tempo import label
 from app.models.score import LOWER_VOICES, UPPER_VOICES, BarData, ScoreDocument
 
 CHROME_PATH = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -379,7 +380,8 @@ def render_system(
 ) -> str:
     W = width
     Y0 = 58.0
-    H = 138.0
+    band = 18 if any(b.get("tempo") for b in sys_items) else 0
+    H = 138.0 + band
     left_pad = 58.0 if is_first_system else 36.0
     right_pad = 12.0
     usable_w = W - left_pad - right_pad
@@ -388,6 +390,19 @@ def render_system(
     num, den = time_sig.split("/")
 
     parts = [f'<svg viewBox="0 0 {W} {H}" width="100%" xmlns="http://www.w3.org/2000/svg" class="staff-svg">']
+    for idx, item in enumerate(sys_items):
+        mark = item.get("tempo")
+        if not mark:
+            continue
+        bx = left_pad + idx * bar_w
+        pos = mark.beat-1-item.get("beat_offset",0)
+        x = bx + BAR_INNER_PAD + (pos + SLOT_X_OFFSET/4) * (bar_w-2*BAR_INNER_PAD)/item.get("n_beats",beats_per_bar)
+        color = "#92400e" if mark.source=="review" else "#075985"
+        text = (f"B{mark.beat}  " if mark.beat>1 else "") + label(mark)
+        tx = max(bx+3,min(x-5,bx+bar_w-len(text)*8-5))
+        parts.append(f'<text data-tempo="{item["bar"]}" x="{tx:.1f}" y="12.5" fill="{color}" font-family="sans-serif" font-size="13" font-weight="800">{html.escape(text)}</text>')
+        parts.append(f'<path d="M{x-3:.1f} 14 h6 l-3 4 z" fill="{color}"/>')
+    parts.append(f'<g transform="translate(0 {band})">')
     for i in range(5):
         y = Y0 + i * LS
         parts.append(f'<line x1="8" y1="{y:.1f}" x2="{W-right_pad:.1f}" y2="{y:.1f}" stroke="#222" stroke-width="1.0"/>')
@@ -477,7 +492,7 @@ def render_system(
         else:
             parts.append(f'<line x1="{bx_end:.1f}" y1="{Y0:.1f}" x2="{bx_end:.1f}" y2="{Y0+4*LS:.1f}" stroke="#222" stroke-width="1.2"/>')
 
-    parts.append("</svg>")
+    parts.append("</g></svg>")
     return "\n".join(parts)
 
 
@@ -495,6 +510,7 @@ def _build_display_items(score: ScoreDocument) -> list[dict]:
             j = i
             while (
                 j + 1 < total_bars
+                and not score.bars[j + 1].tempo_mark
                 and score.bars[j + 1].is_tacet
                 and score.bars[j + 1].section_code == b.section_code
             ):
@@ -554,6 +570,8 @@ def _build_display_items(score: ScoreDocument) -> list[dict]:
                 }
             )
             i += 1
+    for item in items:
+        item["tempo"] = score.bars[item["bar"]-1].tempo_mark
     return items
 
 
@@ -618,6 +636,9 @@ def _split_into_beat_rows(items: list[dict], beats_per_bar: int, chunk: int) -> 
                 "n_beats": c1 - c0,
                 "beat_offset": c0,
             }
+            mark = item.get("tempo")
+            if mark and c0 <= mark.beat-1 < c1:
+                part["tempo"] = mark
             if c0 == 0:
                 part.update({k: item.get(k) for k in ("sec", "dyn", "cue", "needs_review")})
             if c1 == n_beats:
@@ -694,7 +715,7 @@ def render_score_systems_payload(score: ScoreDocument, layout: str = "bars") -> 
             {
                 "index": sys_idx,
                 "viewbox_w": W,
-                "viewbox_h": 138,
+                "viewbox_h": 156 if any(b.get("tempo") for b in sys_items) else 138,
                 "svg": render_system(
                     sys_items,
                     time_sig=score.meta.time_signature,
@@ -848,8 +869,8 @@ def render_score_html(score: ScoreDocument) -> str:
               <div class="callout-card">
                 <h3>🥁 速度與記譜摘要</h3>
                 <ul>
-                  <li><strong>記譜速度：</strong>{meta.primary_bpm:.1f} BPM（{html.escape(meta.time_signature)}），雙倍參考 {meta.double_time_bpm:.1f} BPM。</li>
-                  <li><strong>自然速度曲線：</strong>{bpm_lo:.1f} – {bpm_hi:.1f} BPM，全曲 {meta.total_bars} 小節（實際演奏 {meta.active_drum_bars} 小節）。</li>
+                  <li><strong>中位速度：</strong>{meta.primary_bpm:.1f} BPM（{html.escape(meta.time_signature)}），雙倍參考 {meta.double_time_bpm:.1f} BPM。</li>
+                  <li><strong>速度曲線（? 待覆核）：</strong>{bpm_lo:.1f} – {bpm_hi:.1f} BPM，全曲 {meta.total_bars} 小節（實際演奏 {meta.active_drum_bars} 小節）。</li>
                 </ul>
               </div>
             </div>
@@ -860,7 +881,7 @@ def render_score_html(score: ScoreDocument) -> str:
             <section class="page">
               <div class="page-header">
                 <div class="ph-left"><strong>{title_esc}</strong> — 爵士鼓完整採譜</div>
-                <div class="ph-right">♩ = {meta.primary_bpm:.1f} BPM ({html.escape(meta.time_signature)}) &nbsp;|&nbsp; 第 {first_bar}–{last_bar} 小節</div>
+                <div class="ph-right">中位 {meta.primary_bpm:.1f} BPM ({html.escape(meta.time_signature)}) &nbsp;|&nbsp; 第 {first_bar}–{last_bar} 小節</div>
               </div>
               <div class="systems-wrap{' compact-wrap' if p_num == total_pages else ''}">
                 {svgs}
@@ -1051,7 +1072,7 @@ def render_score_html(score: ScoreDocument) -> str:
       <div class="sub">來源檔案：{html.escape(meta.source_file)} &nbsp;•&nbsp; 曲長：{dur_str} ({meta.duration_sec:.1f} 秒) &nbsp;•&nbsp; {engine_label}</div>
     </div>
     <div class="hero-badge">
-      <div class="bpm">♩ = {meta.primary_bpm:.1f} BPM</div>
+      <div class="bpm">中位 {meta.primary_bpm:.1f} BPM</div>
       <div class="bpm-sub">{html.escape(meta.time_signature)} 拍（雙倍參考 {meta.double_time_bpm:.1f} BPM）</div>
     </div>
   </div>

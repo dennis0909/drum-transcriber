@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { customMixUrl, INSTRUMENT_TRACKS, mediaUrl, type InstrumentTrack, type MediaTrack, type MixEntry } from "../api/client";
+import { TempoCue, beatBpm } from "./Tempo";
 import { findBarIndexAt, playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
 import type { DrumKitOption, LoopRange, ScoreDocument } from "../types/score";
 
@@ -1479,7 +1480,7 @@ export function MultiTrackPlayer({
     const idx = findBarIndexAt(sc.bars, sec);
     if (idx >= 0) {
       const bar = sc.bars[idx];
-      return (bar.end_sec - bar.start_sec) / Math.max(1, bar.beat_times.length || sc.meta.beats_per_bar);
+      return 60 / beatBpm(bar,sec);
     }
     return 60 / Math.max(30, sc.meta.primary_bpm);
   }
@@ -2121,7 +2122,9 @@ export function MultiTrackPlayer({
       : null;
   const actualBpm=usePlaybackSelector(sec=>{
     const i=findBarIndexAt(score.bars,sec);
-    return Math.round((score.bars[i]?.local_bpm ?? score.meta.primary_bpm)*playbackRate);
+    const b=score.bars[i<0 ? (sec < score.bars[0]?.start_sec ? 0 : score.bars.length-1) : i];
+    const bpm=b ? beatBpm(b,sec,240/Number(score.meta.time_signature.split("/")[1])) : score.meta.primary_bpm;
+    return Math.round(bpm*playbackRate*10)/10;
   });
   const rateLabel = `${Number(playbackRate.toFixed(2))}x`;
 
@@ -2703,6 +2706,7 @@ export function MultiTrackPlayer({
       <>
         {singleAudioEl}
         <div data-transport className="relative shrink-0 z-40 bg-[#0d1526]/95 backdrop-blur-lg border-t border-slate-700/80 px-2.5 pt-1.5 pb-[max(0.6rem,env(safe-area-inset-bottom))] shadow-[0_-8px_30px_rgba(0,0,0,0.65)]">
+          <TempoCue score={score} rate={playbackRate} loop={loopRange}/>
           <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-slate-800/80">
             {ledVisible ? (
               <div className="flex-1 min-w-[52%]">
@@ -2774,7 +2778,9 @@ export function MultiTrackPlayer({
               >
                 <Square className="w-3.5 h-3.5" />
               </button>
-              <TransportReadout score={score} compact busy={busy} />
+              <div><TransportReadout score={score} compact busy={busy} />
+                <div className="text-[10px] text-sky-100 tabular-nums">{actualBpm} BPM</div>
+              </div>
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
@@ -2822,6 +2828,7 @@ export function MultiTrackPlayer({
     <>
       {singleAudioEl}
       <div className="border-t border-slate-800 bg-[#0d1526]/95 backdrop-blur">
+        <TempoCue score={score} rate={playbackRate} loop={loopRange}/>
         {ledVisible && (
           <div className="px-4 pt-2 pb-1.5 border-b border-slate-800/70 flex items-center justify-center">
             <div className="w-1/2 min-w-[320px] max-w-[760px]">

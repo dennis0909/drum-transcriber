@@ -30,6 +30,7 @@ from app.api.jobs import ALLOWED_AUDIO_EXTS
 from app.pipeline.stems_pack import BAR_PACK_NAME, PACK_NAME, instruments_ready, pack_entries, render_metronome_wav
 from app.api.library_store import VALID_SONG_ID_RE, load_library_state, remove_song_from_library
 from app.models.score import BarData, ScoreDocument
+from app.pipeline.tempo import apply_edits
 from app.pipeline.orchestrator import _find_source_audio, re_export_project, re_synth_project, write_score_atomic
 from app.pipeline.stage4_audio import is_valid_drum_kit, list_drum_kits, midi_bytes
 from app.pipeline.stage5_pdf import render_score_systems_payload
@@ -171,7 +172,7 @@ def _tag(response: Response, song_id: str, score: ScoreDocument) -> ScoreDocumen
     active = score.meta.models_used.get("score_edition")
     if active:
         response.headers["X-Score-Editions"] = ",".join(
-            name for name in ("nuance", "enhanced", "legacy")
+            name for name in ("tempo", "nuance", "enhanced", "legacy")
             if name == active or (root / name / "score.json").is_file())
     response.headers["Cache-Control"] = "no-store"
     return score
@@ -216,7 +217,7 @@ def correction_suggestions(song_id: str, bar_number: int, response: Response,
 
 @router.post("/{song_id}/editions/{edition}", response_model=ScoreDocument)
 def activate_edition(
-    song_id: str, edition: Literal["legacy", "enhanced", "nuance"], response: Response,
+    song_id: str, edition: Literal["legacy", "enhanced", "nuance", "tempo"], response: Response,
     if_match: str | None = Header(None),
 ) -> ScoreDocument:
     """Archive current edits and activate the other score with its own rendered files."""
@@ -225,7 +226,7 @@ def activate_edition(
         _check_version(song_id, current, if_match)
         _require_exports(folder)
         active = current.meta.models_used.get("score_edition")
-        if active not in ("legacy", "enhanced", "nuance"):
+        if active not in ("legacy", "enhanced", "nuance", "tempo"):
             raise HTTPException(409, "這首歌沒有可切換的版本。")
         if active == edition:
             return _tag(response, song_id, current)
@@ -291,6 +292,10 @@ def update_song_score(
             ]
         if structure(current) != structure(score):
             raise HTTPException(409, "歌曲或小節結構不符，未寫入。")
+        try:
+            apply_edits(current, score)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
         # Record the first known score separately from later manual versions.
         # Older projects may already contain edits, so never label this as raw AI.
         history = project_dir / ".score-history"

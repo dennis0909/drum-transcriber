@@ -18,6 +18,7 @@ from app.pipeline.event_trace import local_trace, experimental
 from app.pipeline.stage3_transcribe import transcribe_drums
 from app.pipeline.stage4_audio import export_audio_and_midi, normalize_drum_kit
 from app.pipeline.stage5_pdf import export_pdf
+from app.pipeline.tempo import refresh
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ MODEL_CACHE_DIR = PROJECT_ROOT / "model_cache"
 ProgressCallback = Callable[[int, str, float], None]
 
 # Sources whose changes alter transcription output; stems (Stage 1) are cached inputs, Stages 4-5 are renders.
-PIPELINE_REV_SOURCES = ("stage2_structure.py", "stage3_transcribe.py", "adtof_adapter.py", "event_trace.py", "diagnostics.py", "recovery.py", "nuance.py")
+PIPELINE_REV_SOURCES = ("stage2_structure.py", "stage3_transcribe.py", "adtof_adapter.py", "event_trace.py", "diagnostics.py", "recovery.py", "nuance.py", "tempo.py")
 
 
 def pipeline_revision() -> str:
@@ -161,6 +162,7 @@ def run_full_pipeline(
         sections=sections,
         bars=bars,
     )
+    refresh(score)
     score_path = project_dir / "score.json"
     write_score_atomic(score_path, score)
 

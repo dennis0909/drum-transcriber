@@ -8,6 +8,7 @@ import styles from "./reader.css?raw";
 export type Cue = {start:number;name:string;meter:string;groups:string;locked:boolean;free:boolean;note:string};
 export type Song = {
   id:string;title:string;revision:string;bpm:number;count:string;start:number;countIn:number;
+  tempo?:{bar:number;label:string}[];
   bars:number;lead:number;ending:string;resume:string;cues:Cue[];rows:RenderSystemItem[];
 };
 export type Release = {html:string;hash:string;size:number;date:string;label:string};
@@ -31,7 +32,13 @@ export async function readSong(id:string):Promise<Song>{
       if(cue)cue.note+=" · "+b.bar+" "+b.cue;
     }
   }
-  return {id,title,revision:hash(JSON.stringify(score)),bpm:Math.round(primary_bpm),count:"鼓手",start:1,
+  const tempo=score.bars.flatMap(b=>{
+    const m=b.tempo_mark;
+    if (!m || m.kind==="start") return [];
+    const name={step:"變速",rit:"漸慢",accel:"漸快",return:"回原速"}[m.kind];
+    return [{bar:b.bar,label:(m.source==="review"?"待覆核 · ":"")+"#"+b.bar+" 第"+m.beat+"拍 "+name+" "+m.bpm+" BPM"}];
+  });
+  return {id,title,tempo,revision:hash(JSON.stringify(score)),bpm:Math.round(score.bars[0]?.tempo_mark?.bpm??primary_bpm),count:"鼓手",start:1,
           countIn:0,bars:score.bars.length,lead:score.bars[0]?.start_sec??0,ending:"",resume:"",cues,rows:sys.systems};
 }
 
@@ -58,6 +65,8 @@ function renderSong(song:Song){
     if(!c.free && (!/^\d+\/(4|8)$/.test(c.meter)||!groups.every(g=>Number.isInteger(g)&&g>0)||
        groups.reduce((a,b)=>a+b,0)!==Number(c.meter.split("/")[0]))) throw Error(c.name+" 的拍組與拍號不符");
     const staff=rows.filter(r=>r.bars.some(b=>b.bar<=end && b.bar_end>=c.start)).map(r=>
+      (song.tempo??[]).filter(m=>r.bars.some(b=>b.bar<=Math.max(1,m.bar-2) && b.bar_end>=Math.max(1,m.bar-2)))
+        .map(m=>'<p style="color:#fde68a">即將變速 · '+esc(m.label)+'</p>').join("")+
       '<img alt="譜行 '+(r.index+1)+'" src="data:image/svg+xml;charset=utf-8,'+encodeURIComponent(r.svg)+'">').join("");
     return `<section data-name="${esc(c.name)}"><h2>${esc(c.name)} · ${c.start}–${end}（${end-c.start+1} 節）</h2>
      <p>${c.free?"自由速度":esc(c.meter)+" · "+esc(c.groups)} · ${c.locked?"第一拍已確認":"手動進拍"}　${esc(c.note)}</p>${staff}</section>`;

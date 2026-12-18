@@ -685,7 +685,11 @@ def midi_bytes(score: ScoreDocument, origin: str = "song", drum_kit: Optional[st
             # Preserve pickups and gaps exactly without adding them twice.
             gap = times[0] - last
             interval(last, times[0], max(1, round(gap * tpb / 0.5)))
-        for a, b in zip(times, times[1:]):
+        for beat, (a, b) in enumerate(zip(times, times[1:]), 1):
+            if bar.tempo_mark and beat == bar.tempo_mark.beat:
+                from app.pipeline.tempo import label
+                text = label(bar.tempo_mark).replace("→", "->")
+                events.append((cursor, 0, mido.MetaMessage("marker", text=text)))
             interval(a, b, round(tpb * 4 / den))
         last = bar.end_sec
 

@@ -247,7 +247,7 @@ export function checkSystems(doc: ScoreDocument, systems: RenderSystemsPayload, 
     throw new Error("鼓譜版本已變更，請重載後再試。");
   return systems;
 }
-export const editionNames = {nuance:"細節版",enhanced:"前版",legacy:"原始譜"} as const;
+export const editionNames = {tempo:"變速版",nuance:"細節版",enhanced:"前版",legacy:"原始譜"} as const;
 export type Edition = keyof typeof editionNames;
 const editions = new WeakMap<ScoreDocument,Edition[]>();
 const learning = new WeakSet<ScoreDocument>();

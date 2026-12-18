@@ -164,10 +164,19 @@ def _infer_beats_per_bar(beats: np.ndarray, downbeats: np.ndarray) -> int:
 
 
 def _has_sustained_tempo_change(beats: np.ndarray, beat_dur_med: float) -> bool:
-    """Return True if beats contain genuine sustained slower-tempo sections (e.g. 100 BPM vs 170 BPM)."""
+    """Protect a sustained change in either direction from global grid repair."""
     if len(beats) < 12 or beat_dur_med <= 1e-4:
         return False
     diffs = np.diff(beats)
+    # A tracker switching from quarters to eighths (exactly twice the
+    # pulse) must not disable grid repair for the entire song.
+    for start in range(len(diffs)-7):
+        window = diffs[start:start+8]
+        if ((np.all(window < .82*beat_dur_med) or np.all(window > 1.20*beat_dur_med))
+                and .40*beat_dur_med < np.mean(window) < 2.6*beat_dur_med
+                and abs(np.mean(window)/beat_dur_med-.5) > .045
+                and np.std(window) < .09*np.mean(window)):
+            return True
     run = 0
     total_alt = 0
     for i, d in enumerate(diffs):
@@ -479,9 +488,23 @@ def _reconstruct_bars(
     if not dbs:
         dbs = [float(beats[0])]
 
+    # If the tracker repeatedly flips to half the pulse, long downbeat
+    # intervals are ambiguous. Keep the canonical subdivision in that case.
+    # Ordinary changes (including 1.5x) never need this exception.
+    ratios = np.diff(dbs) / bar_dur_med
+    half_rate = np.abs(ratios - 2.0) < .09
+    octave_ambiguity = np.any(half_rate[1:] & half_rate[:-1])
     cleaned_dbs: list[float] = [dbs[0]]
     for d in dbs[1:]:
         gap = d - cleaned_dbs[-1]
+        if gap < .58*bar_dur_med or (gap > 1.60*bar_dur_med and not octave_ambiguity):
+            # A whole measure supported by the right number of evenly spaced
+            # beats is stronger evidence than a song-wide duration threshold.
+            local = beats[(beats>=cleaned_dbs[-1]-.04) & (beats<d-.04)]
+            if (len(local)==beats_per_bar and abs(local[0]-cleaned_dbs[-1]) < .04
+                    and np.std(np.diff(np.append(local,d))) < .10*gap/beats_per_bar):
+                cleaned_dbs.append(d)
+                continue
         if gap < 0.58 * bar_dur_med:
             continue
         if gap > 1.60 * bar_dur_med:
@@ -548,10 +571,8 @@ def _reconstruct_bars(
             }
         )
 
-    # Smooth single-bar BPM jitter lightly while clamping unrealistic jumps
+    # Smooth isolated tracking errors for segmentation only. Preserve real plateaus.
     bpms = np.array([b["local_bpm"] for b in bar_frames], dtype=np.float64)
-    med_bpm = float(np.median(bpms))
-    bpms = np.clip(bpms, med_bpm * 0.85, med_bpm * 1.15)
     smoothed_bpms = scipy.ndimage.median_filter(bpms, size=3, mode="nearest")
     for b, sb in zip(bar_frames, smoothed_bpms):
         b["local_bpm"] = round(float(sb), 1)

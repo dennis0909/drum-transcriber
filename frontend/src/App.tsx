@@ -1072,7 +1072,7 @@ export function App() {
               <div className="text-xs font-bold text-white truncate">{showIngest || !score ? "DrumForge AI" : score.meta.title}</div>
               {!showIngest && score && (
                 <div className="text-[10px] font-mono text-sky-300">
-                  ♩ = {(score.meta.primary_bpm * bpmMultiplier).toFixed(1)} · {score.meta.total_bars} bars
+                  中位 ♩ = {(score.meta.primary_bpm * bpmMultiplier).toFixed(1)} · {score.meta.total_bars} bars
                 </div>
               )}
             </div>
@@ -1162,7 +1162,7 @@ export function App() {
                     className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-mono text-xs font-bold cursor-pointer hover:bg-sky-500/25"
                     title={`自然速度 ${(score.meta.bpm_range[0] * bpmMultiplier).toFixed(1)}–${(score.meta.bpm_range[1] * bpmMultiplier).toFixed(1)} BPM · 點擊切換 ${bpmMultiplier === 1 ? "2x" : "1x"} 顯示`}
                   >
-                    ♩ = {(score.meta.primary_bpm * bpmMultiplier).toFixed(1)}
+                    中位 ♩ = {(score.meta.primary_bpm * bpmMultiplier).toFixed(1)}
                     {bpmMultiplier === 2 ? " (2x)" : ""}
                   </button>
                   <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-mono text-xs">

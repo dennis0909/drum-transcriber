@@ -1,3 +1,5 @@
+import { TempoEditor, tempoDraft } from "./Tempo";
+import { DEMO_MODE } from "../api/client";
 import { CorrectionHints } from "./CorrectionHints";
 import {LocalEdits} from "./LocalEdits";
 import { Audition } from "./Audition";
@@ -122,6 +124,7 @@ export function BarEditorDrawer({
 
   if (!bar) return null;
   const draft = bar;
+  const factor=240/Number(score.meta.time_signature.split("/")[1]);
   const nSlots = beatsPerBar * 4;
   const tupletByBeat = new Map(draft.tuplets.map((tg) => [tg.beat, tg]));
 
@@ -260,8 +263,9 @@ export function BarEditorDrawer({
         </div>
       </div>
 
-      <Audition key={draft.bar} draft={draft} saved={saved} songId={songId} kit={kit} />
+      <Audition key={draft.bar} draft={tempoDraft(draft,factor)} saved={saved} songId={songId} kit={kit} />
       <div className="flex-1 min-h-36 overflow-y-auto p-3.5 sm:p-4 space-y-3">
+        {!DEMO_MODE && <TempoEditor key={draft.bar+":"+JSON.stringify(draft.tempo_edit)} bar={draft} commit={commit} saving={saving} factor={factor}/>}
         <CorrectionHints key={songId+":"+draft.bar} songId={songId} score={score} draft={draft} saved={saved} commit={commit} saving={saving}/>
         <LocalEdits key={draft.bar} draft={draft} saved={saved} commit={commit} />
         <div className="flex flex-wrap items-end gap-3">

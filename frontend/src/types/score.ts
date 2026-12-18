@@ -49,7 +49,22 @@ export interface TupletGroup {
   hits: HitEvent[][];
 }
 
+export type TempoEdit = {
+  kind: "step"|"accel"|"rit"|"return"|"hide";
+  beat: number;
+  bpm: number|null;
+};
+export type TempoMark = {
+  kind: Exclude<TempoEdit["kind"],"hide">|"start";
+  beat: number;
+  bpm: number;
+  source: "auto"|"manual"|"review";
+};
+
 export interface BarData {
+  tempo_edit?: TempoEdit|null;
+  tempo_mark?: TempoMark|null;
+  original_beats?: number[]|null;
   bar: number;
   start_sec: number;
   end_sec: number;

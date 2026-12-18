@@ -65,6 +65,19 @@ class TupletGroup(BaseModel):
     hits: list[list[HitEvent]]
 
 
+class TempoEdit(BaseModel):
+    kind: Literal["step", "accel", "rit", "return", "hide"]
+    beat: int = Field(default=1, ge=1)
+    bpm: Optional[float] = Field(default=None, ge=20, le=400, allow_inf_nan=False)
+
+
+class TempoMark(BaseModel):
+    kind: Literal["start", "step", "accel", "rit", "return"]
+    beat: int = Field(default=1, ge=1)
+    bpm: float = Field(gt=0, allow_inf_nan=False)
+    source: Literal["auto", "review", "manual"] = "auto"
+
+
 class BarData(BaseModel):
     """Single musical bar containing quantized hits, tuplets, and metadata."""
 
@@ -83,6 +96,9 @@ class BarData(BaseModel):
     tuplets: list[TupletGroup] = Field(default_factory=list)
     cue: str = ""
     section_code: Optional[str] = None
+    tempo_mark: Optional[TempoMark] = None
+    tempo_edit: Optional[TempoEdit] = None
+    original_beats: Optional[list[float]] = None
 
 
 class SectionInfo(BaseModel):

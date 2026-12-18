@@ -281,3 +281,29 @@ def test_learning_32nd_kick_no_transfer_across_subdivision(library):
     head={"If-Match":update.headers["etag"]}
     assert api.get("/songs/alpha/corrections/3",headers=head).json()[0]["division"]==8
     assert api.get("/songs/alpha/corrections/4",headers=head).json()==[]
+
+
+def test_manual_tempo_api_owns_grid_and_undo(library):
+    api,root=library
+    path="/songs/alpha"
+    response=api.get(path)
+    before=response.json()
+    doc=response.json()
+    def put():
+        return api.put(path+"/score?reexport=false",json=doc,headers={"If-Match":response.headers["etag"]})
+    edit=doc["bars"][4]
+    edit["tempo_edit"]={"kind":"rit","beat":4,"bpm":75}
+    assert put().status_code==422
+    assert api.get(path).json()==before
+    edit["tempo_edit"]={"kind":"step","beat":2,"bpm":111}
+    edit["original_beats"]=[0]
+    saved=put()
+    assert saved.status_code==200
+    assert put().status_code==412
+    response=saved
+    doc=response.json()
+    assert doc["bars"][4]["tempo_mark"]["bpm"]==111
+    assert doc["bars"][4]["original_beats"]==before["bars"][4]["beat_times"]
+    assert doc["beats"][17]["local_bpm"]==111
+    doc["bars"][4]["tempo_edit"]=None
+    assert put().json()["bars"][4]["beat_times"]==before["bars"][4]["beat_times"]

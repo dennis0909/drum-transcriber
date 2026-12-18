@@ -151,10 +151,13 @@ export function StructureTimeline({
     const bars = score.bars;
     if (!bars.length) return "";
     const bpms = bars.map((b) => b.local_bpm * bpmMultiplier);
+    // Do not let an incomplete last measure flatten the curve.
+    if (bpms.length > 2 && Math.abs(bpms.at(-1)! / bpms.at(-2)! - 1) > .09 && !bars.at(-1)?.tempo_mark)
+      bpms.pop();
     const minB = Math.min(...bpms) - 2;
     const maxB = Math.max(...bpms) + 2;
     const span = Math.max(maxB - minB, 4);
-    return bars
+    return bars.slice(0,bpms.length)
       .map((b) => {
         const cx = (((b.start_sec + b.end_sec) * 0.5) / duration) * 1000;
         const cy = 60 - ((b.local_bpm * bpmMultiplier - minB) / span) * 48;
@@ -309,6 +312,14 @@ export function StructureTimeline({
               })}
             </div>
 
+            {score.bars.map(b=>{
+              const m=b.tempo_mark;
+              if (!m || m.kind==="start") return null;
+              const t=b.beat_times[m.beat-1];
+              return <span key={"tempo-"+b.bar} className="absolute top-0 text-xs pointer-events-none"
+                style={{left:(100*t/duration)+"%",color:m.source==="review"?"#fbbf24":"#67e8f9"}}
+                aria-label={"第 "+b.bar+" 小節 "+m.bpm+" BPM"}>▼</span>;
+            })}
             {bpmPoints && (
               <svg viewBox="0 0 1000 64" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none">
                 <polyline fill="none" stroke="rgba(250, 204, 21, 0.6)" strokeWidth="1.4" points={bpmPoints} />
