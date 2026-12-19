@@ -47,7 +47,7 @@ function nearestStopIndex(rate: number): number {
 }
 
 /** Next stop in the given direction; the trainer can leave the rate between stops. */
-function stepRate(rate: number, dir: 1 | -1): number {
+export function stepRate(rate: number, dir: 1 | -1): number {
   if (dir > 0) return RATE_STOPS.find((r) => r > rate + 0.001) ?? 1;
   return [...RATE_STOPS].reverse().find((r) => r < rate - 0.001) ?? MIN_RATE;
 }
@@ -1892,20 +1892,36 @@ export function MultiTrackPlayer({
     return ()=>{window.removeEventListener("keydown",trap,true);trigger?.focus()};
   },[mixerOpen]);
 
-  // Spacebar play/pause shortcut
+  // A pointer click can leave focus on a preset or speed button. Space
+  // should still run the transport, but Tab users retain native activation.
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if(e.defaultPrevented || e.isComposing || document.querySelector('[aria-modal="true"]') || (e.target as HTMLElement)?.isContentEditable) return;
-      if (e.code !== "Space" && e.code !== "KeyA" && e.code !== "KeyB") return;
-      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
-      const tag = (document.activeElement?.tagName || "").toUpperCase();
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") return;
+    let pointerButton: Element | null = null;
+    function onPointerDown(e: PointerEvent) {
+      pointerButton = e.target instanceof Element
+        ? e.target.closest("[data-transport] button, [data-viewport] button") : null;
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Tab") pointerButton = null;
+      const space = e.code === "Space" || e.key === " ";
+      if (!space && e.code !== "KeyA" && e.code !== "KeyB") return;
+      if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey ||
+          document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      const focus = document.activeElement;
+      if (focus?.matches("input, textarea, select, summary, [role=textbox]") ||
+          (focus instanceof HTMLElement && focus.isContentEditable)) return;
+      if (focus?.matches("button") && !focus.matches("[data-play]") &&
+          (!space || focus !== pointerButton || focus.closest("table"))) return;
       e.preventDefault();
-      if (e.code === "Space") togglePlay();
+      if (e.repeat) return;
+      if (space) togglePlay();
       else setLoopPoint(e.code === "KeyA" ? "A" : "B");
-    };
+    }
+    window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, []);
 
   /** A/B snap to barlines; while playing, a tap a little after (or, for A, just before) a barline means that barline. */
@@ -2501,7 +2517,7 @@ export function MultiTrackPlayer({
         onClick={() => onPlaybackRateChange(stepRate(playbackRate, -1))}
         disabled={playbackRate <= MIN_RATE}
         className={stepBtn}
-        aria-label="減速"
+        aria-label="減速" aria-keyshortcuts="ArrowLeft"
       >
         <Minus className="w-3.5 h-3.5" />
       </button>
@@ -2520,7 +2536,7 @@ export function MultiTrackPlayer({
         onClick={() => onPlaybackRateChange(stepRate(playbackRate, 1))}
         disabled={playbackRate >= 1}
         className={stepBtn}
-        aria-label="加速"
+        aria-label="加速" aria-keyshortcuts="ArrowRight"
       >
         <Plus className="w-3.5 h-3.5" />
       </button>
@@ -2819,7 +2835,7 @@ export function MultiTrackPlayer({
             <div className="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
-                data-play onClick={togglePlay}
+                data-play aria-keyshortcuts="Space" onClick={togglePlay}
                 className="w-10 h-10 rounded-full bg-sky-500 active:bg-sky-400 text-slate-950 flex items-center justify-center shadow-lg shadow-sky-500/25 shrink-0 cursor-pointer"
                 aria-label={playLabel}
               >
@@ -2882,7 +2898,7 @@ export function MultiTrackPlayer({
   return (
     <>
       {singleAudioEl}
-      <div className="border-t border-slate-800 bg-[#0d1526]/95 backdrop-blur">
+      <div data-transport className="border-t border-slate-800 bg-[#0d1526]/95 backdrop-blur">
         <TempoCue score={score} rate={playbackRate} loop={loopRange}/>
         {ledVisible && (
           <div className="px-4 pt-2 pb-1.5 border-b border-slate-800/70 flex items-center justify-center">
@@ -2903,7 +2919,7 @@ export function MultiTrackPlayer({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              data-play onClick={togglePlay}
+              data-play aria-keyshortcuts="Space" onClick={togglePlay}
               className="w-10 h-10 rounded-full bg-sky-500 hover:bg-sky-400 text-slate-950 flex items-center justify-center shadow-lg shadow-sky-500/25 transition cursor-pointer"
               aria-label={playLabel}
               title="播放 / 暫停 (Space)"

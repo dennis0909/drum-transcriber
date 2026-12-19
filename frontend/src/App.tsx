@@ -62,7 +62,7 @@ import {
 import { BarEditorDrawer } from "./components/BarEditorDrawer";
 import { DrumScoreView } from "./components/DrumScoreView";
 import { IngestPanel } from "./components/IngestPanel";
-import { MultiTrackPlayer } from "./components/MultiTrackPlayer";
+import { MultiTrackPlayer, stepRate } from "./components/MultiTrackPlayer";
 import { SongLibrary } from "./components/SongLibrary";
 import { StructureTimeline } from "./components/StructureTimeline";
 import { findBarIndexAt, playbackClock } from "./hooks/playbackClock";
@@ -1066,7 +1066,7 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!score || showIngest || loadingSong || e.isComposing || e.defaultPrevented ||
-          document.querySelector('[aria-modal="true"]') || (e.target as HTMLElement)?.isContentEditable) return;
+          document.querySelector('dialog[open], [aria-modal="true"]') || (e.target as HTMLElement)?.isContentEditable) return;
       const tag = (document.activeElement?.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
@@ -1078,6 +1078,8 @@ export function App() {
         const delta = e.key === "ArrowRight" ? 1 : -1;
         if (editingBarNum !== null) {
           handleEditorNavigate(delta);
+        } else if (!e.shiftKey) {
+          setPlaybackRate(rate => stepRate(rate, delta));
         } else {
           const cur = currentBarNum() ?? 1;
           goToBar(Math.min(score.bars.length, Math.max(1, cur + delta)));
@@ -1424,9 +1426,9 @@ export function App() {
                 onEditBar={openEditor}
               />
 
-              {!offline && !isMobileUI && (
+              {!isMobileUI && (
                 <p className="text-[11px] text-slate-500 pb-2">
-                  快捷鍵：Space 播放/暫停 · A/B 循環起點/終點 · ←/→ 上/下一小節 · J/K 下/上一個待覆核 · L 循環小節 · E 編輯 · Shift+點擊延伸循環 · Esc 關閉
+                  空白鍵 播放／暫停 · ← 減速 · → 加速 · Shift + ←／→ 上一／下一小節 · A／B 設定循環 · J／K 待覆核 · L 循環小節{!offline && " · E 編輯"} · Shift + 點擊延伸循環 · Esc 關閉
                 </p>
               )}
             </div>
