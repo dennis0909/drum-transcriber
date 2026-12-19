@@ -24,7 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from app.api.correction_learning import grid as _bar_voices, strengths, suggest
+from app.api.correction_learning import grid as _bar_voices, strengths, suggest, set_preference
 from app.api.job_manager import JobState, get_projects_root, job_manager
 from app.api.jobs import ALLOWED_AUDIO_EXTS
 from app.pipeline.stems_pack import BAR_PACK_NAME, PACK_NAME, instruments_ready, pack_entries, render_metronome_wav
@@ -206,7 +206,7 @@ def _check_version(song_id: str, score: ScoreDocument, token: str | None) -> Non
 
 
 @router.get("/{song_id}/corrections/{bar_number}")
-def correction_suggestions(song_id: str, bar_number: int, response: Response,
+def correction_suggestions(song_id: str, bar_number: int, response: Response, include_kept: bool = False,
                            if_match: str | None = Header(None)) -> list[dict]:
     with _locked_project(song_id) as folder:
         score = _load_score(folder)
@@ -215,7 +215,34 @@ def correction_suggestions(song_id: str, bar_number: int, response: Response,
         if not bar:
             raise HTTPException(404, "找不到小節")
         response.headers["Cache-Control"] = "no-store"
-        return suggest(folder, score, bar)
+        return suggest(folder, score, bar, include_kept=include_kept)
+
+
+class CorrectionPreference(BaseModel):
+    beat: int
+    division: int
+    slot: int
+    add: list[str]
+    remove: list[str]
+    keep: bool
+
+
+@router.put("/{song_id}/corrections/{bar_number}/preference")
+def correction_preference(song_id: str, bar_number: int, choice: CorrectionPreference,
+                          if_match: str | None = Header(None)) -> list[dict]:
+    with _locked_project(song_id) as folder:
+        score = _load_score(folder)
+        _check_version(song_id, score, if_match)
+        bar = next((b for b in score.bars if b.bar == bar_number), None)
+        if not bar:
+            raise HTTPException(404, "找不到小節")
+        proposal = choice.model_dump(exclude={"keep"})
+        items = suggest(folder, score, bar, include_kept=True)
+        item = next((s for s in items if all(s[k] == v for k, v in proposal.items())), None)
+        if not item:
+            raise HTTPException(409, "這項修譜建議已變更，請重新載入。")
+        set_preference(folder, score, bar, item, choice.keep)
+        return suggest(folder, score, bar, include_kept=True)
 
 
 @router.post("/{song_id}/editions/{edition}", response_model=ScoreDocument)

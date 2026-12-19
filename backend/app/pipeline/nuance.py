@@ -284,6 +284,12 @@ def refine_articulations(bars, audio, click, body, ev, mix, sr):
     _double_kicks(bars,click,body,sr)
 
 
+def _on_grid(hit, t, family, ev, mix):
+    """A quantized slot alone is not evidence of a coincident transient."""
+    return (hit.time_sec is not None and abs(hit.time_sec - t) <= .020
+            and min(abs(model.peak_time(t, family) - t) for model in (ev, mix)) <= .020)
+
+
 def _snare_dynamics(slots, y, sr, ev, mix):
     # A median over the entire snare stem can itself represent soft strokes.
     # Anchor the upper register using detected hits, including rim accents.
@@ -299,22 +305,35 @@ def _snare_dynamics(slots, y, sr, ev, mix):
         if hit.v == "SR" or ev.at(t, "TT") >= .35 or mix.at(t, "SD") < .08:
             continue
         if hit.v == "SD":
-            # Only use the quiet register when the two registers are well separated.
-            if (accent - median < 12 or not 15 < accent - db < 30
-                    or ev.at(t, "SD") < .12
-                    or _level(y, sr, t, -.012, .026) < _level(y, sr, t, -.065, -.028) + 10):
+            if accent - median < 12 or ev.at(t, "SD") < .12:
+                continue
+            gap = accent - db
+            rise = _level(y, sr, t, -.012, .026) - _level(y, sr, t, -.065, -.028)
+            # Just above the quiet register, require an isolated offbeat with
+            # a sharp attack, independent snare support and no competing tom.
+            quiet_offbeat = (12 <= gap <= 15 and t not in b.beat_times and len(slot) == 1
+                             and rise >= 20 and min(ev.at(t, "SD"), mix.at(t, "SD")) >= .4
+                             and max(ev.at(t, "TT"), mix.at(t, "TT")) < .2
+                             and _on_grid(hit, t, "SD", ev, mix))
+            if not (quiet_offbeat or (15 < gap < 30 and rise >= 10)):
                 continue
             hit.v = "SG"
             hit.vel = min(55, max(30, round(hit.vel * .47)))
             reason = "小鼓弱音"
         else:
-            # A crisp backbeat reinforced by both kick and cymbal can look
-            # quiet after separation. Keep syncopated ghost notes untouched.
+            if len(b.beat_times) != 4 or t not in b.beat_times[1::2]:
+                continue
             voices = {e.v for e in slot}
-            if (len(b.beat_times) != 4 or t not in b.beat_times[1::2]
-                    or "BD" not in voices or not voices & CYMBALS
-                    or db <= accent - 12 or ev.at(t, "SD") < .08
-                    or _level(y, sr, t, -.012, .026) < _level(y, sr, t, -.065, -.028) + 12):
+            rise = _level(y, sr, t, -.012, .026) - _level(y, sr, t, -.065, -.028)
+            reinforced = ("BD" in voices and voices & CYMBALS and db > accent - 12
+                          and ev.at(t, "SD") >= .08 and rise >= 12)
+            # A missing cymbal need not invalidate a strong backbeat. Do not
+            # promote deliberately soft strokes or rely on kick bleed alone.
+            clear_attack = (hit.vel >= 65 and db > accent - 10 and rise >= 15
+                            and min(ev.at(t, "SD"), mix.at(t, "SD")) >= .4
+                            and max(ev.at(t, "TT"), mix.at(t, "TT")) < .25
+                            and _on_grid(hit, t, "SD", ev, mix))
+            if not (reinforced or clear_attack):
                 continue
             hit.v = "SD"
             hit.vel = max(76, hit.vel)
@@ -349,7 +368,14 @@ def _ride_continuity(slots, audio, sr, ev, mix):
         # A faint crash stem or a decaying wash with clear ride/hat separation.
         crash_db = _level(crash, sr, t)
         if rise >= 3:
-            continue
+            # A relative rise out of near-silence can be separation leakage.
+            # Keep ambiguous accents when the measured onset misses the grid.
+            beat = (b.end_sec - b.start_sec) / len(b.beat_times)
+            if not (crash_db < min(-65, ride - 20) and ride > -55
+                    and max(t - anchors[i-1], anchors[i] - t) <= 2 * beat
+                    and min(ev.at(t, "CY"), mix.at(t, "CY")) >= .65
+                    and _on_grid(hit, t, "CY", ev, mix)):
+                continue
         if crash_db >= -55:
             if rise >= 0 or ride < _level(audio["hh"], sr, t) + 12:
                 continue

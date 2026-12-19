@@ -90,3 +90,52 @@ def test_only_reinforced_backbeat_changes_to_regular_snare():
     ev = evidence(20)
     refine_dynamics(bars, audio, ev, ev, 1000)
     assert [slot[0].v for slot in bars[0].grid_16[::4]] == ["SG", "SD", "SG", "SG"]
+
+
+@pytest.mark.parametrize("offset,peak,expected", [
+    (.004, 0, "RD"), (-.028, -3, "CR"), (None, 0, "CR"), (.005, 3, "CR"), (.025, 0, "CR"),
+])
+def test_faint_crash_rise_requires_measured_timing(offset, peak, expected):
+    bars = [bar(1), bar(2)]
+    for b in bars:
+        for i in range(0, 16, 2):
+            b.grid_16[i] = [HitEvent(v="RD", vel=90)]
+    stroke = HitEvent(v="CR", vel=105, time_sec=None if offset is None else 1 + offset)
+    bars[0].grid_16[8] = [stroke]
+    audio = {k: np.zeros(4000) for k in ("snare", "ride", "hh", "crash")}
+    audio["ride"][:] = .02
+    audio["crash"][1000:1030] = .0002
+    act = np.zeros((400, 5))
+    act[100 + peak, 4] = .8
+    refine_dynamics(bars, audio, _Evidence(act), _Evidence(act), 1000)
+    assert stroke.v == expected
+    assert bars[0].needs_review == (expected == "RD")
+
+
+@pytest.mark.parametrize("case", ["clear", "tom", "weak_mix", "late", "layered"])
+def test_isolated_ghost_and_accent_without_cymbal(case):
+    bars = [bar(i) for i in range(1, 11)]
+    audio = {k: np.zeros(20000) for k in ("snare", "ride", "hh", "crash")}
+    for b in bars:
+        for j, t in enumerate(b.beat_times):
+            b.grid_16[4*j] = [HitEvent(v="SD", vel=90)]
+            audio["snare"][int(t*1000):int(t*1000)+40] = .1 if j == 1 else .02
+    offset = .028 if case == "late" else 0.
+    ghost = HitEvent(v="SD", vel=88, time_sec=.25 + offset)
+    accent = HitEvent(v="SG", vel=72, time_sec=.5 + offset)
+    bars[0].grid_16[2] = [ghost]
+    bars[0].grid_16[4] = [accent, HitEvent(v="BD", vel=106)]
+    if case == "layered":
+        bars[0].grid_16[2].append(HitEvent(v="HH", vel=84))
+    audio["snare"][250:290] = .022
+    act = np.zeros((2000, 5))
+    act[::25, 1] = .75
+    mix = act.copy()
+    if case == "tom":
+        mix[:, 2] = .5
+    if case == "weak_mix":
+        mix[:, 1] = .2
+    refine_dynamics(bars, audio, _Evidence(act), _Evidence(mix), 1000)
+    assert ghost.v == ("SG" if case == "clear" else "SD")
+    assert accent.v == ("SD" if case in {"clear", "layered"} else "SG")
+    assert ghost.time_sec == .25 + offset and accent.time_sec == .5 + offset

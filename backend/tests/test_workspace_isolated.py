@@ -356,3 +356,40 @@ def test_net_edits_survive_upgrade_but_not_retiming_or_undo(library, old, new):
     path.write_text(json.dumps(current))
     edit(1, 4, old)
     assert hints() == []
+
+
+@pytest.mark.parametrize("old,new", [("CR","RD"), ("SD","SG")])
+def test_learning_ignores_other_voicing_differences_and_remembers_veto(library, old, new):
+    api, root = library
+    _learning_song(root)
+    path = root / "alpha/score.json"
+    doc = json.loads(path.read_bytes())
+    for i, bar in enumerate(doc["bars"][:5]):
+        for n in [0, 4, 8]:
+            bar["grid_16"][n] = [{"v": old if i < 2 or n == 4 else new, "vel": 90}]
+    path.write_text(json.dumps(doc))
+    url = "/songs/alpha"
+    current = api.get(url)
+    doc = current.json()
+    for b in doc["bars"][:2]:
+        b["grid_16"][4][0]["v"] = new
+    saved = api.put(url+"/score?reexport=false", json=doc, headers={"If-Match":current.headers["etag"]})
+    assert saved.status_code == 200
+    headers = {"If-Match":saved.headers["etag"]}
+    hints = url + "/corrections/5"
+    endpoint = hints + "/preference"
+    proposal = dict(beat=1, division=4, slot=0, add=[new], remove=[old])
+    choice = dict(proposal, keep=True)
+    item = dict(proposal, examples=[1,2])
+    assert api.get(hints, headers=headers).json() == [item]
+    before = (path.read_bytes(), (path.parent/"corrections.jsonl").read_bytes())
+    assert api.put(endpoint, json=choice).status_code == 428
+    assert api.put(endpoint, json=choice, headers={"If-Match":current.headers["etag"]}).status_code == 412
+    assert api.put(endpoint, json=dict(choice, slot=1), headers=headers).status_code == 409
+    kept = [dict(item, kept=True)]
+    assert api.put(endpoint, json=choice, headers=headers).json() == kept
+    assert api.get(hints, headers=headers).json() == []
+    assert api.get(hints+"?include_kept=true", headers=headers).json() == kept
+    assert api.get(url+"/corrections/4", headers=headers).json() == [item]
+    assert api.put(endpoint, json=dict(choice, keep=False), headers=headers).json() == [item]
+    assert before == (path.read_bytes(), (path.parent/"corrections.jsonl").read_bytes())

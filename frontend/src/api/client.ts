@@ -257,11 +257,18 @@ export function availableEditions(doc:ScoreDocument) {
 }
 
 export interface LearnedChange {
-  beat:number;division:number;slot:number;add:VoiceCode[];remove:VoiceCode[];examples:number[];
+  beat:number;division:number;slot:number;add:VoiceCode[];remove:VoiceCode[];examples:number[];kept?:boolean;
 }
 export function fetchCorrections(id:string,doc:ScoreDocument,bar:number,signal:AbortSignal) {
-  return jsonFetch<LearnedChange[]>(`/api/songs/${encodeURIComponent(id)}/corrections/${bar}`,{
+  return jsonFetch<LearnedChange[]>(`/api/songs/${encodeURIComponent(id)}/corrections/${bar}?include_kept=true`,{
     headers:precondition(doc),signal,cache:"no-store",
+  });
+}
+
+export function setCorrectionPreference(id:string,doc:ScoreDocument,bar:number,item:LearnedChange,keep:boolean) {
+  const {beat,division,slot,add,remove} = item;
+  return jsonFetch<LearnedChange[]>(`/api/songs/${encodeURIComponent(id)}/corrections/${bar}/preference`,{
+    method:"PUT",headers:precondition(doc),body:JSON.stringify({beat,division,slot,add,remove,keep}),
   });
 }
 

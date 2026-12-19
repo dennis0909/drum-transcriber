@@ -1,6 +1,9 @@
 """Local instance-based learning from confirmed edits in the same song/edition."""
 from collections import defaultdict
+import hashlib
 import json
+from tempfile import NamedTemporaryFile
+from pathlib import Path
 
 from app.models.score import LOWER_VOICES, UPPER_VOICES
 from app.pipeline.recovery import CYMBALS
@@ -116,7 +119,53 @@ def _features(pattern):
     return {(key, v) for key, slot in pattern.items() for v in slot}
 
 
-def suggest(folder, score, target):
+def _groove(pattern):
+    """Compare rhythms even if nearby ride or snare voicings were already fixed."""
+    family = {"SG": "SD", "CR": "RD"}
+    return {(key, family.get(v, v)) for key, v in _features(pattern)}
+
+
+def _feedback_key(score, target, item):
+    edition = score.meta.models_used.get("score_edition", "single")
+    key = (edition, target.bar, item["beat"], item["division"], item["slot"])
+    # Unrelated saves must not reset a choice. Reconsider it after a change
+    # to the target's pattern, dynamics, timing or proposed replacement.
+    context = (grid(target), strengths(target), target.feel, target.beat_times,
+               target.end_sec, item["add"], item["remove"])
+    return json.dumps(key), hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
+
+
+def _preferences(folder):
+    path = folder / ".correction-preferences.json"
+    if path.is_symlink():
+        raise ValueError("Unexpected preferences link")
+    if not path.exists():
+        return {}
+    prefs = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(prefs, dict):
+        raise ValueError("Invalid correction preferences")
+    return prefs
+
+
+def set_preference(folder, score, target, item, keep):
+    """Called under the project lock. Do not turn a veto into a training example."""
+    prefs = _preferences(folder)
+    key, digest = _feedback_key(score, target, item)
+    if keep:
+        prefs[key] = digest
+    else:
+        prefs.pop(key, None)
+    with NamedTemporaryFile("w", dir=folder, delete=False, encoding="utf-8") as tmp:
+        path = Path(tmp.name)
+        try:
+            json.dump(prefs, tmp, sort_keys=True)
+            tmp.close()
+            path.replace(folder / ".correction-preferences.json")
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def suggest(folder, score, target, *, include_kept=False):
     """One vote per other bar. Ignore stale labels and abstain on disagreement."""
     query = _pattern(grid(target))
     if not query:
@@ -127,6 +176,7 @@ def suggest(folder, score, target):
     protected = set()
     features = _features(query)
     levels = strengths(target)
+    groove = _groove(query)
     for num, row in examples.items():
         source = bars.get(num)
         if (not source or source.feel != target.feel or not _confirmed(row, source)
@@ -146,6 +196,8 @@ def suggest(folder, score, target):
         a = _features(original)
         similar = (original.keys() == query.keys() and len(a & features) >= 3
                    and len(a & features) >= .8 * len(a | features))
+        same_groove = (original.keys() == query.keys() and len(a & features) >= 3
+                       and _groove(original) == groove)
         for key, old in original.items():
             new = edited[key]
             changed = old ^ new
@@ -158,7 +210,10 @@ def suggest(folder, score, target):
                 continue
             if not _compatible(row, key, old, new, levels):
                 continue
-            if similar or (len(old) == len(new) and _matches_beat(original, query, key, changed)):
+            # Transfer only the same two-way articulation change, at the same
+            # slot. Never infer an added or deleted stroke from a family match.
+            revoice = same_groove and changed in ({"SD", "SG"}, {"RD", "CR"}) and len(old) == len(new)
+            if similar or revoice or (len(old) == len(new) and _matches_beat(original, query, key, changed)):
                 votes[key][new].append(num)
     results = []
     for (beat,div,pos),choices in sorted(votes.items()):
@@ -169,4 +224,13 @@ def suggest(folder, score, target):
         if len(examples)>=2:
             results.append(dict(beat=beat,division=div,slot=pos,add=sorted(new-old),
                                 remove=sorted(old-new),examples=sorted(examples)))
-    return results[:8]
+    prefs = _preferences(folder)
+    shown = []
+    for item in results:
+        key, digest = _feedback_key(score, target, item)
+        if prefs.get(key) == digest:
+            if not include_kept:
+                continue
+            item["kept"] = True
+        shown.append(item)
+    return shown[:8]
