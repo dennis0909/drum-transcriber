@@ -6,13 +6,33 @@ from statistics import median
 from app.pipeline import event_trace as trace
 
 
-def repair_phase(frames, hits):
+def _isolated_kick(beats, j, target, duration, kicks, drum, mix):
+    """Resolve an isolated displaced beat only with matching mix and drum attacks."""
+    if not (drum and drum.available and mix and mix.available):
+        return False
+    if abs(beats[j] - target) < 0.050:
+        return False
+    # Guard genuine tempo changes, drags, fills and anticipations.
+    if any(abs(beats[j + k] - (target + k * duration)) > 0.020
+           for k in (-3, -2, -1, 1, 2, 3)):
+        return False
+    nearby = kicks[bisect_left(kicks, target - 0.090):bisect_left(kicks, target + 0.090)]
+    if len(nearby) != 1 or abs(nearby[0] - target) > 0.030:
+        return False
+    if abs(nearby[0] - beats[j]) <= abs(nearby[0] - target) + 0.010:
+        return False
+    return (drum.at(nearby[0], "BD", 0.015) >= 0.25
+            and mix.at(nearby[0], "BD", 0.015) >= 0.55)
+
+
+def repair_phase(frames, hits, drum=None, mix=None):
     """Repair a short excursion only if both surrounding grids AND the attacks agree.
 
     Fit the two shoulders of a 16-beat window, never extrapolate into a break.
     A persistent step, a ramp or an unsupported region retains its original timing.
     """
     times = sorted(h.time_sec for h in hits if h.voice in ("BD", "SD", "SR"))
+    kicks = sorted(h.time_sec for h in hits if h.voice == "BD")
     if not times:
         return
     points = [
@@ -44,7 +64,9 @@ def repair_phase(frames, hits):
             continue
         if median(abs(t - target) for t in near) + 0.018 >= median(
             abs(t - beats[j]) for t in near
-        ):
+        ) and not (len(near) == 1 and _isolated_kick(
+            beats, j, target, d, kicks, drum, mix
+        )):
             continue
         if beats[j - 1] + 0.7 * d < target < beats[j + 1] - 0.7 * d:
             changes[j] = round(target, 4)

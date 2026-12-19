@@ -3235,7 +3235,7 @@ def transcribe_drums(
     all_hits.extend(kick_hits)
     _phase_align_grid(bar_frames, kick_times + [h.time_sec for h in snare_hits if h.voice in ("SD", "SR")])
 
-    repair_phase(bar_frames, all_hits)
+    repair_phase(bar_frames, all_hits, ev, ev_mix)
 
     # 3. Toms
     tom_hits = _fuse_tom_hits(
