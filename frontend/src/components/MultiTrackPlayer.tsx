@@ -1,9 +1,10 @@
 import {offline,pinned,watchConnection} from "../offline/storage";
 import { useBackgroundPlayback } from "../hooks/useBackgroundPlayback";
 import { createClickBus } from "./clickBus";
-import { playClockTrack } from "./clockTrack";
+import { CROSSFADE_SEC, HANDOFF_LEAD_SEC, playClockTrack } from "./clockTrack";
 import { DecodeCache } from "./DecodeCache";
 import { ClickQueue, trainerRate, TRAINER_STEP } from "./clickSchedule";
+import { bpmRateBounds, bpmToRate, isStretchedRate, rateToBpm, stepBpmRate } from "./playbackRate";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
@@ -27,8 +28,6 @@ import { TempoCue, beatBpm, displayTempos } from "./Tempo";
 import { findBarIndexAt, playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
 import type { DrumKitOption, LoopRange, ScoreDocument } from "../types/score";
 
-const RATE_STOPS = [0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
-const MIN_RATE = RATE_STOPS[0];
 const MOBILE_SPEED_CYCLE = [1.0, 0.8, 0.6, 0.5, 0.25];
 // Bound the amount of queued audio when changing tempo or stopping.
 // A UI frame can be delayed independently of the audio clock. Queue enough
@@ -37,24 +36,6 @@ const METRO_LOOKAHEAD_SEC = 0.26;
 const TRANSPORT_POLL_MS = 15;
 
 const MIX_RELOAD_DEBOUNCE_MS = 600;
-
-function nearestStopIndex(rate: number): number {
-  let best = 0;
-  RATE_STOPS.forEach((r, i) => {
-    if (Math.abs(r - rate) < Math.abs(RATE_STOPS[best] - rate)) best = i;
-  });
-  return best;
-}
-
-/** Next stop in the given direction; the trainer can leave the rate between stops. */
-export function stepRate(rate: number, dir: 1 | -1): number {
-  if (dir > 0) return RATE_STOPS.find((r) => r > rate + 0.001) ?? 1;
-  return [...RATE_STOPS].reverse().find((r) => r < rate - 0.001) ?? MIN_RATE;
-}
-
-function isSlowRate(rate: number): boolean {
-  return rate < 0.995;
-}
 
 type TrackKey = "original" | "drums" | "no_drums" | "synth" | InstrumentTrack;
 type MixerChannelKey = TrackKey | "metronome";
@@ -82,6 +63,7 @@ interface MultiTrackPlayerProps {
   loopRange: LoopRange | null;
   loopPendingStart: number | null;
   playbackRate: number;
+  bpmMultiplier?: 1 | 2;
   isMobile?: boolean;
   onPlaybackRateChange: (rate: number) => void;
   onSetLoopPoint: (point: "A" | "B", barNum: number) => void;
@@ -511,6 +493,7 @@ export function MultiTrackPlayer({
   loopRange,
   loopPendingStart,
   playbackRate,
+  bpmMultiplier = 1,
   isMobile = false,
   onPlaybackRateChange,
   onSetLoopPoint,
@@ -567,6 +550,7 @@ export function MultiTrackPlayer({
     offsetSec: 0,
     rate: 1.0,
   });
+  const pendingAnchorRef = useRef<{ ctxTime: number; offsetSec: number; rate: number } | null>(null);
   const playSessionRef = useRef<number>(0);
   // The media element is only a streaming option when Click is silent.
   const webAudioRef = useRef(false);
@@ -694,6 +678,7 @@ export function MultiTrackPlayer({
   }
 
   function stopCustomSources() {
+    pendingAnchorRef.current = null;
     presetSourceRef.current?.stop();
     presetSourceRef.current = null;
     presetGainRef.current?.disconnect();
@@ -708,9 +693,18 @@ export function MultiTrackPlayer({
     panNodesRef.current = {};
   }
 
+  function promotePendingAnchor(now: number) {
+    const pending = pendingAnchorRef.current;
+    if (pending && now >= pending.ctxTime) {
+      customAnchorRef.current = pending;
+      pendingAnchorRef.current = null;
+    }
+  }
+
   function getCustomClockSec(): number {
-    const { ctxTime, offsetSec, rate } = customAnchorRef.current;
     const ctx = audioCtxRef.current;
+    if (isPlayingRef.current && ctx) promotePendingAnchor(ctx.currentTime);
+    const { ctxTime, offsetSec, rate } = customAnchorRef.current;
     if (!isPlayingRef.current || !ctx || ctxTime <= 0) {
       return Math.max(0, Math.min(offsetSec, durationRef.current));
     }
@@ -892,17 +886,18 @@ export function MultiTrackPlayer({
     webAudioRef.current = true;
     isPlayingRef.current = false;
     setIsPlaying(false);
+    pendingAnchorRef.current = null;
     customAnchorRef.current = { ctxTime: 0, offsetSec, rate: playbackRateRef.current };
     playbackClock.set(offsetSec);
   }
 
-  function scheduleClicks(cur: number, at: number, rate: number) {
+  function scheduleClicks(cur: number, at: number, rate: number, minAt?: number) {
     const chs = channelsRef.current;
     const metro = chs.find(c => c.key === "metronome");
     if (!metro || !isMetronomeAudible(chs) || audioCtxRef.current?.state !== "running") return;
     queue.current.schedule(clickTrackRef.current, {
       cur, at, rate, nextRate: trainerRate(rate, trainerRef.current), lap: lap.current,
-      offset: clickOffsetMsRef.current / 1000, ahead: document.hidden ? 2.5 : METRO_LOOKAHEAD_SEC, loop: loopRef.current,
+      offset: clickOffsetMsRef.current / 1000, ahead: document.hidden ? 2.5 : METRO_LOOKAHEAD_SEC, loop: loopRef.current, minAt,
     }, e => triggerMetronomeClick(e.level, metro.volume, metro.pan, e.at));
   }
 
@@ -936,6 +931,7 @@ export function MultiTrackPlayer({
       gainNodesRef.current[key] = gain;
       panNodesRef.current[key] = panner;
     }
+    pendingAnchorRef.current = null;
     customAnchorRef.current = { ctxTime: startAt, offsetSec, rate };
   }
 
@@ -954,6 +950,7 @@ export function MultiTrackPlayer({
       presetSourceRef.current = playClockTrack(ctx, buf, gain, startAt, offsetSec, rate, loopRef.current, trainerRef.current);
       presetGainRef.current = gain;
     }
+    pendingAnchorRef.current = null;
     customAnchorRef.current = { ctxTime: startAt, offsetSec, rate };
   }
 
@@ -1030,7 +1027,7 @@ export function MultiTrackPlayer({
         prepareClock(offsetSec);
       }
       const clamped = Math.max(0, Math.min(offsetSec, Math.max(0, durationRef.current - 0.02)));
-      const startAt = ctx.currentTime + leadTime(!isSlowRate(playbackRateRef.current));
+      const startAt = ctx.currentTime + leadTime(!isStretchedRate(playbackRateRef.current));
       schedulePresetTrackAt(ctx, buf, startAt, clamped, playbackRateRef.current);
       scheduleClicks(clamped, startAt, playbackRateRef.current);
       isPlayingRef.current = true;
@@ -1147,6 +1144,7 @@ export function MultiTrackPlayer({
 
     singleAudioRef.current?.pause();
 
+    pendingAnchorRef.current = null;
     customAnchorRef.current = { ctxTime: 0, offsetSec: 0, rate: playbackRateRef.current };
     resetClickCursor();
     isPlayingRef.current = false;
@@ -1211,8 +1209,50 @@ export function MultiTrackPlayer({
     }
   }, [songId, playMode, synthRev]);
 
+  function handoffWebAudioRate(nextRate: number): boolean {
+    const ctx = audioCtxRef.current;
+    if (!isPlayingRef.current || !ctx || ctx.state !== "running") return false;
+    const handles = playModeRef.current === "custom"
+      ? Object.values(activeSourcesRef.current).filter((h): h is ReturnType<typeof playClockTrack> => !!h)
+      : (presetSourceRef.current ? [presetSourceRef.current] : []);
+    if (handles.length === 0) return false;
+
+    const now = ctx.currentTime;
+    promotePendingAnchor(now);
+    let handoffAt: number;
+    let handoffOffset: number;
+    if (pendingAnchorRef.current && pendingAnchorRef.current.ctxTime >= now + 0.010) {
+      handoffAt = pendingAnchorRef.current.ctxTime;
+      handoffOffset = pendingAnchorRef.current.offsetSec;
+    } else {
+      if (pendingAnchorRef.current) {
+        customAnchorRef.current = pendingAnchorRef.current;
+        pendingAnchorRef.current = null;
+      }
+      const baseAnchor = customAnchorRef.current;
+      handoffAt = Math.max(now + HANDOFF_LEAD_SEC, baseAnchor.ctxTime + CROSSFADE_SEC + 0.008);
+      handoffOffset = baseAnchor.offsetSec + Math.max(0, handoffAt - baseAnchor.ctxTime) * baseAnchor.rate;
+      const lr = loopRef.current;
+      if (lr && lr.endSec > lr.startSec && handoffOffset >= lr.endSec) {
+        const span = lr.endSec - lr.startSec;
+        const wraps = Math.floor((handoffOffset - lr.startSec) / span);
+        handoffOffset = lr.startSec + ((handoffOffset - lr.startSec) % span);
+        lap.current += wraps;
+      }
+      if (handoffOffset >= durationRef.current - 0.01) return false;
+    }
+
+    for (const handle of handles) {
+      handle.setRate(nextRate, handoffAt, handoffOffset);
+    }
+    pendingAnchorRef.current = { ctxTime: handoffAt, offsetSec: handoffOffset, rate: nextRate };
+    queue.current.cancelFrom(handoffAt, "rate handoff");
+    scheduleClicks(handoffOffset, handoffAt, nextRate, handoffAt);
+    return true;
+  }
+
   // Automatic trainer changes are already scheduled at B by the audio engine.
-  // A manual change invalidates both halves of the old schedule together.
+  // Manual changes crossfade in place on WebAudio to avoid stopping playback.
   useLayoutEffect(() => {
     const prevRate = prevRateRef.current;
     prevRateRef.current = playbackRate;
@@ -1226,11 +1266,17 @@ export function MultiTrackPlayer({
     }
     if (prevRate === playbackRate || automatic) return;
     if (countInActiveRef.current) cancelCountIn();
-    const playing = isPlayingRef.current || intent.current;
-    if (webAudioRef.current || (!isSlowRate(playbackRate) && playModeRef.current === "custom")) {
-      const cur = getCurrentClockSec();
-      if (playing) void startWebAudioAt(cur, channelsRef.current);
-      else prepareClock(cur);
+    if (webAudioRef.current) {
+      if (isPlayingRef.current) {
+        if (!handoffWebAudioRate(playbackRate)) {
+          void startWebAudioAt(getCurrentClockSec(), channelsRef.current);
+        }
+      } else if (intent.current) {
+        void startWebAudioAt(getCurrentClockSec(), channelsRef.current);
+      } else {
+        customAnchorRef.current = { ...customAnchorRef.current, rate: playbackRate };
+        pendingAnchorRef.current = null;
+      }
     }
   }, [playbackRate]);
 
@@ -1536,7 +1582,7 @@ export function MultiTrackPlayer({
 
     const useWebAudio =
       document.hidden || webAudioRef.current || isMetronomeAudible(channelsRef.current) ||
-      (playModeRef.current !== "custom" && !isSlowRate(rate) && targetSec < countInSongSec + 0.18);
+      (playModeRef.current !== "custom" && !isStretchedRate(rate) && targetSec < countInSongSec + 0.18);
 
     const updateLedFromTimes = (beatStarts: number[], now: number, prevKey: string): string => {
       let activeIdx = -1;
@@ -1822,6 +1868,7 @@ export function MultiTrackPlayer({
       const cur = getCustomClockSec();
       playSessionRef.current++;
       stopCustomSources();
+      pendingAnchorRef.current = null;
       customAnchorRef.current = { ctxTime: 0, offsetSec: cur, rate: playbackRateRef.current };
       setLoadingCustom(false);
     } else {
@@ -1944,6 +1991,7 @@ export function MultiTrackPlayer({
   // Invalidate the old schedule before consuming that render's play request.
   useLayoutEffect(() => {
     queue.current.cancel("loop changed");
+    pendingAnchorRef.current = null;
     lap.current = 0;
     if (countInActiveRef.current) cancelCountIn();
     if (webAudioRef.current && isPlayingRef.current) {
@@ -1992,6 +2040,8 @@ export function MultiTrackPlayer({
       let cur = 0;
 
       if (webAudioRef.current) {
+        const ctx = audioCtxRef.current;
+        if (ctx) promotePendingAnchor(ctx.currentTime);
         cur = getCustomClockSec();
         if (lr && cur >= lr.endSec && lr.endSec > lr.startSec) {
           // Native buffer looping runs independently of requestAnimationFrame.
@@ -2037,8 +2087,15 @@ export function MultiTrackPlayer({
       }
 
       if (webAudioRef.current) {
-        const anchor = customAnchorRef.current;
-        scheduleClicks(cur, anchor.ctxTime + (cur - anchor.offsetSec) / anchor.rate, anchor.rate);
+        const ctx = audioCtxRef.current;
+        if (ctx) promotePendingAnchor(ctx.currentTime);
+        const pending = pendingAnchorRef.current;
+        if (pending && ctx && ctx.currentTime < pending.ctxTime) {
+          scheduleClicks(pending.offsetSec, pending.ctxTime, pending.rate, pending.ctxTime);
+        } else {
+          const anchor = customAnchorRef.current;
+          scheduleClicks(cur, anchor.ctxTime + (cur - anchor.offsetSec) / anchor.rate, anchor.rate);
+        }
       }
     };
 
@@ -2124,8 +2181,8 @@ export function MultiTrackPlayer({
     if (playModeRef.current !== "custom") {
       playModeRef.current = "custom";
       setPlayMode("custom");
-      // Slow streaming without Click uses the rendered mix.
-      if (!offline && !pinned(songId) && !webAudioRef.current && isSlowRate(playbackRateRef.current)) return;
+      // Stretched streaming without Click uses the rendered mix.
+      if (!offline && !pinned(songId) && !webAudioRef.current && isStretchedRate(playbackRateRef.current)) return;
       singleAudioRef.current?.pause();
       loadedSrcRef.current = "";
       webAudioRef.current = true;
@@ -2162,15 +2219,23 @@ export function MultiTrackPlayer({
     : loopPendingStart !== null
       ? `${loopPendingStart}–?`
       : null;
+  const baseBpm = score.meta.primary_bpm * bpmMultiplier;
+  const { minBpm, maxBpm } = bpmRateBounds(baseBpm);
+  const targetBpm = rateToBpm(playbackRate, baseBpm);
   const tempos = useMemo(() => displayTempos(score.bars, score.meta.primary_bpm),
     [score.bars, score.meta.primary_bpm]);
   const actualBpm=usePlaybackSelector(sec=>{
     const i=findBarIndexAt(score.bars,sec);
     const tempo=tempos[i<0 ? (sec < score.bars[0]?.start_sec ? 0 : tempos.length-1) : i];
     const bpm=tempo ? (sec < tempo.at && i > 0 ? tempo.before : tempo.bpm) : score.meta.primary_bpm;
-    return Math.round(bpm * playbackRate);
+    return Math.round(bpm * bpmMultiplier * playbackRate);
   });
   const rateLabel = `${Number(playbackRate.toFixed(2))}x`;
+  const trainerLabel = trainer
+    ? (playbackRate < 0.9995 ? `· 下圈 ${trainerRate(playbackRate, true)}× · 上限 1×` : "· 已達原速")
+    : "";
+  const speedToneClass =
+    playbackRate < 0.9995 ? "text-violet-300" : playbackRate > 1.0005 ? "text-amber-300" : "text-slate-300";
 
   const metroChannel = channels.find((c) => c.key === "metronome");
   const metronomeOn = isMetronomeAudible(channels) && clickTrack.length > 0;
@@ -2510,12 +2575,12 @@ export function MultiTrackPlayer({
   const speedControl = (
     <div
       className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg px-1.5 py-1"
-      title="播放速度 0.25–1.0x，每格 0.1（保持音高）"
+      title={`播放速度 ${minBpm}–${maxBpm} BPM（方向鍵 ← / → ±1 BPM，保持音高）`}
     >
       <button
         type="button"
-        onClick={() => onPlaybackRateChange(stepRate(playbackRate, -1))}
-        disabled={playbackRate <= MIN_RATE}
+        onClick={() => onPlaybackRateChange(stepBpmRate(playbackRate, -1, baseBpm))}
+        disabled={targetBpm <= minBpm}
         className={stepBtn}
         aria-label="減速" aria-keyshortcuts="ArrowLeft"
       >
@@ -2523,18 +2588,19 @@ export function MultiTrackPlayer({
       </button>
       <input
         type="range"
-        min={0}
-        max={RATE_STOPS.length - 1}
+        min={minBpm}
+        max={maxBpm}
         step={1}
-        value={nearestStopIndex(playbackRate)}
-        onChange={(e) => onPlaybackRateChange(RATE_STOPS[Number(e.target.value)])}
+        value={targetBpm}
+        onChange={(e) => onPlaybackRateChange(bpmToRate(Number(e.target.value), baseBpm))}
         className={`${isMobile ? "flex-1 h-2" : "w-24 h-1.5"} accent-sky-400 cursor-pointer`}
         aria-label="播放速度"
+        aria-valuetext={`${targetBpm} BPM (${Math.round(playbackRate * 100)}%)`}
       />
       <button
         type="button"
-        onClick={() => onPlaybackRateChange(stepRate(playbackRate, 1))}
-        disabled={playbackRate >= 1}
+        onClick={() => onPlaybackRateChange(stepBpmRate(playbackRate, 1, baseBpm))}
+        disabled={targetBpm >= maxBpm}
         className={stepBtn}
         aria-label="加速" aria-keyshortcuts="ArrowRight"
       >
@@ -2543,12 +2609,16 @@ export function MultiTrackPlayer({
       <button
         type="button"
         onClick={() => onPlaybackRateChange(1)}
-        className={`w-12 text-center rounded py-0.5 text-[11px] font-mono font-bold cursor-pointer ${
-          isSlowRate(playbackRate) ? "text-violet-300 hover:text-white" : "text-slate-300"
+        className={`min-w-[4.4rem] px-1.5 text-center rounded py-0.5 text-[11px] font-mono font-bold tabular-nums cursor-pointer ${
+          playbackRate < 0.9995
+            ? "text-violet-300 hover:text-white"
+            : playbackRate > 1.0005
+              ? "text-amber-300 hover:text-white"
+              : "text-slate-300"
         }`}
-        title="回到原速"
+        title={`回到原速 (${Math.round(baseBpm)} BPM · 目前 ${rateLabel})`}
       >
-        {rateLabel}
+        {targetBpm} BPM
       </button>
     </div>
   );
@@ -2763,7 +2833,7 @@ export function MultiTrackPlayer({
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5">{metronomeSettings}</div>
           </div>
         )}
-        <div className="flex items-center gap-2">{backingButton}<span className="text-xs">{actualBpm} BPM {trainer && `· 下圈 ${trainerRate(playbackRate,true)}× · 上限 1×`}</span></div>
+        <div className="flex items-center gap-2">{backingButton}<span className="text-xs">{actualBpm} BPM {trainerLabel}</span></div>
         {presetsStrip}
         {kitSelectorStrip}
         {instrumentsBanner}
@@ -2871,9 +2941,9 @@ export function MultiTrackPlayer({
                 type="button"
                 onClick={cycleSpeed}
                 className={`px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono font-bold min-w-[2.6rem] text-center cursor-pointer ${
-                  isSlowRate(playbackRate) ? "text-violet-300" : "text-slate-100"
+                  playbackRate < 0.9995 ? "text-violet-300" : playbackRate > 1.0005 ? "text-amber-300" : "text-slate-100"
                 }`}
-                aria-label="切換播放速度（混音面板可細調 0.25–1.0x）"
+                aria-label="切換播放速度（混音面板可細調 0.25–1.5x）"
               >
                 {rateLabel}
               </button>
@@ -2945,7 +3015,7 @@ export function MultiTrackPlayer({
 
           <div className="flex items-center gap-1 ml-auto">
             {backingButton}
-            <span className="text-xs text-sky-200">{actualBpm} BPM {trainer && `· 下圈 ${trainerRate(playbackRate,true)}× · 上限 1×`}</span>
+            <span className={`text-xs ${speedToneClass === "text-slate-300" ? "text-sky-200" : speedToneClass}`}>{actualBpm} BPM {trainerLabel}</span>
             <div className="flex items-center rounded-lg border border-slate-700 overflow-hidden" title="試聽預設（A/B 對照）">
               {PRESET_ORDER.map((presetKey) => (
                 <button

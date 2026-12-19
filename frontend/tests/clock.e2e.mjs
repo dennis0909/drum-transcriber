@@ -35,10 +35,14 @@ async function setup(t) {
   return p
 }
 
-for (const [count, speed, offset] of [[0,1,0],[1,1,-100],[1,.8,100]]) {
+async function setBpm(p, bpm) {
+  await p.getByRole('slider', { name: '播放速度' }).fill(String(bpm))
+}
+
+for (const [count, speed, offset] of [[0,1,0],[1,1,-100],[1,99/124,100],[0,155/124,0]]) {
   test('original and Click share a clock, count='+count+' rate='+speed+' offset='+offset, async t => {
     const p = await setup(t)
-    if (speed < 1) for (let i = 0; i < 2; i++) await p.locator('[aria-label="減速"]').click()
+    if (Math.abs(speed - 1) > 1e-4) await setBpm(p, Math.round(speed * 124))
     await click(p)
     if (count) {
       const panel = p.locator('[aria-label="節拍器設定"]')
@@ -247,4 +251,61 @@ test('bypassing practice lead keeps scheduled beats, music and saved lead intact
   assert.equal(await slider.inputValue(),'0')
   await p.getByRole('button',{name:'跟打 -30 ms'}).click()
   assert.equal(await slider.inputValue(),'-30')
+})
+
+test('gapless WebAudio rate handoff crosses 1x without stopping playback or breaking Click timing', async t => {
+  const p = await setup(t)
+  await p.evaluate(() => {
+    window.stopCalls = []
+    const origStop = AudioBufferSourceNode.prototype.stop
+    AudioBufferSourceNode.prototype.stop = function(when, ...args) {
+      window.stopCalls.push({ hasWhen: when !== undefined, when: when ?? null, now: this.context.currentTime })
+      return origStop.call(this, when, ...args)
+    }
+    const origOscStart = OscillatorNode.prototype.start
+    window.activeClickTimes = new Map()
+    OscillatorNode.prototype.start = function(at, ...args) {
+      window.activeClickTimes.set(this, at)
+      return origOscStart.call(this, at, ...args)
+    }
+    const origOscStop = OscillatorNode.prototype.stop
+    OscillatorNode.prototype.stop = function(when, ...args) {
+      if (when === undefined) window.activeClickTimes.delete(this)
+      return origOscStop.call(this, when, ...args)
+    }
+  })
+  await click(p)
+  await play(p).click()
+  await p.waitForFunction(() => window.tracks.length >= 1 && window.clicks.length >= 1)
+  for (let i = 0; i < 3; i++) await p.keyboard.press('ArrowLeft')
+  for (let i = 0; i < 5; i++) await p.keyboard.press('ArrowRight')
+  await p.waitForFunction(() => document.querySelector('[aria-label="暫停"]') !== null)
+  await p.waitForFunction(() => {
+    const scheduled = window.stopCalls.filter(c => c.hasWhen).map(c => c.when)
+    if (!scheduled.length) return false
+    const cutoff = Math.max(...scheduled)
+    const after = [...new Set([...window.activeClickTimes.values()])].filter(t => t > cutoff)
+    return after.length >= 3
+  }, { timeout: 5000 })
+  const result = await p.evaluate(() => {
+    const times = [...new Set([...window.activeClickTimes.values()])].sort((a, b) => a - b)
+    return {
+      pausedBtnVisible: document.querySelector('[aria-label="播放"]') !== null,
+      audioPaused: document.querySelector('audio').paused,
+      buses: window.buses.size,
+      stopCalls: window.stopCalls,
+      times,
+    }
+  })
+  assert.equal(result.pausedBtnVisible, false)
+  assert.equal(result.audioPaused, true)
+  assert.equal(result.buses, 1)
+  const cutoff = Math.max(...result.stopCalls.filter(c => c.hasWhen).map(c => c.when))
+  assert.ok(result.stopCalls.some(c => c.hasWhen && c.when > c.now), JSON.stringify(result.stopCalls))
+  const after = result.times.filter(t => t > cutoff)
+  assert.ok(after.length >= 3, JSON.stringify({ cutoff, times: result.times }))
+  const expectedInterval = 60 / 126
+  for (let i = 1; i < after.length; i++) {
+    assert.ok(Math.abs((after[i] - after[i - 1]) - expectedInterval) < 0.003, JSON.stringify({ after, expectedInterval }))
+  }
 })

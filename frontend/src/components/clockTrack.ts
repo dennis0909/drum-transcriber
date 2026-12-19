@@ -1,4 +1,8 @@
 import { trainerRate } from "./clickSchedule.ts";
+import { isStretchedRate } from "./playbackRate.ts";
+
+export const CROSSFADE_SEC = 0.012;
+export const HANDOFF_LEAD_SEC = 0.025;
 
 type Range = { startSec: number; endSec: number } | null;
 
@@ -106,76 +110,193 @@ export function stretchBlock(
 // a short window of stretched PCM, even for a long song at quarter speed.
 export function playClockTrack(
   ctx: AudioContext, buffer: AudioBuffer, destination: AudioNode,
-  startAt: number, offset: number, rate: number, loop: Range, trainer: boolean,
+  initialStartAt: number, initialOffset: number, initialRate: number, loop: Range, trainer: boolean,
 ) {
   const sr = buffer.sampleRate;
   const blockSize = 10 * Math.round(sr * 0.016);
-  const nodes = new Set<AudioBufferSourceNode>();
-  let timer: number | undefined;
-  let frame = 0, previous = -1;
-  const input = rate < 1 ? Array.from({length: buffer.numberOfChannels}, (_, i) => buffer.getChannelData(i)) : [];
-  function enqueue(buf: AudioBuffer, at: number, pos: number, native: boolean) {
-    const node = ctx.createBufferSource();
-    node.buffer = buf;
-    if (native && loop) {
-      node.loopStart = loop.startSec;
-      node.loopEnd = loop.endSec;
-      node.loop = true;
+  const input = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
+
+  type Branch = {
+    startAt: number;
+    cancelNow: () => void;
+    fadeOutAt: (fadeStart: number, fadeDur: number) => void;
+  };
+
+  const fadingBranches = new Set<Branch>();
+
+  function createBranch(
+    branchStartAt: number,
+    branchOffset: number,
+    branchRate: number,
+    fadeInSec: number,
+  ): Branch {
+    const branchGain = ctx.createGain();
+    branchGain.connect(destination);
+    if (fadeInSec > 0) {
+      branchGain.gain.setValueAtTime(0, branchStartAt);
+      branchGain.gain.linearRampToValueAtTime(1, branchStartAt + fadeInSec);
     }
-    node.connect(destination);
-    nodes.add(node);
-    node.onended = () => { nodes.delete(node); node.disconnect(); };
-    const late = Math.max(0, ctx.currentTime - at);
-    node.start(at + late, pos + late);
-  }
-  function pump() {
-    // Background tabs often batch timer callbacks at one-second intervals.
-    // Keep the same sample clock and extend only the queued stretch window.
-    const horizon = ctx.currentTime + (document.hidden ? 2.5 : 0.40);
-    while (startAt + frame / sr < horizon || rate === 1) {
-      if (rate === 1) {
-        enqueue(buffer, startAt, offset, true);
+
+    const nodes = new Map<AudioBufferSourceNode, number>();
+    let timer: number | undefined;
+    let stopped = false;
+    let fading = false;
+    let startAt = branchStartAt;
+    let offset = branchOffset;
+    let curRate = branchRate;
+    let frame = 0;
+    let previous = -1;
+
+    const cleanupGain = () => {
+      try { branchGain.disconnect(); } catch { /* already disconnected */ }
+      fadingBranches.delete(branch);
+    };
+
+    function enqueue(buf: AudioBuffer, at: number, pos: number, native: boolean) {
+      const node = ctx.createBufferSource();
+      node.buffer = buf;
+      if (native && loop) {
+        node.loopStart = loop.startSec;
+        node.loopEnd = loop.endSec;
+        node.loop = true;
+      }
+      node.connect(branchGain);
+      nodes.set(node, at);
+      node.onended = () => {
+        nodes.delete(node);
+        try { node.disconnect(); } catch { /* already disconnected */ }
+        if ((stopped || fading) && nodes.size === 0) cleanupGain();
+      };
+      const late = Math.max(0, ctx.currentTime - at);
+      node.start(at + late, pos + late);
+    }
+
+    function pump() {
+      if (stopped || fading) return;
+      // Background tabs often batch timer callbacks at one-second intervals.
+      // Keep the same sample clock and extend only the queued stretch window.
+      const horizon = ctx.currentTime + (document.hidden ? 2.5 : 0.40);
+      while (startAt + frame / sr < horizon || !isStretchedRate(curRate)) {
+        if (!isStretchedRate(curRate)) {
+          enqueue(buffer, startAt, offset, true);
+          return;
+        }
+        const end = loop?.endSec ?? buffer.duration;
+        const seconds = (end - offset) / curRate;
+        const remaining = Math.round(seconds * sr) - frame;
+        if (remaining <= 0) {
+          if (!loop || (loop.endSec - loop.startSec) * sr < 1) return;
+          startAt += Math.max(0, seconds);
+          offset = loop.startSec;
+          frame = 0;
+          previous = -1;
+          curRate = trainerRate(curRate, trainer);
+          continue;
+        }
+        const length = Math.min(remaining, blockSize);
+        const at = startAt + frame / sr;
+        if (at + length / sr > ctx.currentTime) {
+          const chunk = ctx.createBuffer(input.length, length, sr);
+          const output = input.map((_, i) => chunk.getChannelData(i));
+          previous = stretchBlock(input, output, sr, Math.round(offset * sr),
+            Math.round(end * sr), frame, curRate, previous);
+          enqueue(chunk, at, 0, false);
+        } else previous = -1;
+        frame += length;
+      }
+      timer = window.setTimeout(pump, 45);
+    }
+
+    function primeHidden() {
+      if (!document.hidden || timer === undefined) return;
+      window.clearTimeout(timer);
+      timer = undefined;
+      pump();
+    }
+
+    function cancelNow() {
+      if (stopped) return;
+      stopped = true;
+      document.removeEventListener("visibilitychange", primeHidden);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+      for (const node of Array.from(nodes.keys())) {
+        try { node.stop(); } catch { /* already ended */ }
+        try { node.disconnect(); } catch { /* already disconnected */ }
+      }
+      nodes.clear();
+      cleanupGain();
+    }
+
+    function fadeOutAt(fadeStart: number, fadeDur: number) {
+      if (stopped || fading) return;
+      document.removeEventListener("visibilitychange", primeHidden);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+      fading = true;
+      if (fadeStart <= branchStartAt + 0.0005) {
+        cancelNow();
         return;
       }
-      const end = loop?.endSec ?? buffer.duration;
-      const seconds = (end - offset) / rate;
-      const remaining = Math.round(seconds * sr) - frame;
-      if (remaining <= 0) {
-        if (!loop || (loop.endSec - loop.startSec) * sr < 1) return;
-        startAt += Math.max(0, seconds);
-        offset = loop.startSec;
-        frame = 0;
-        previous = -1;
-        rate = trainerRate(rate, trainer);
-        continue;
+      const startGain = fadeInSec > 0 && fadeStart < branchStartAt + fadeInSec
+        ? Math.max(0, Math.min(1, (fadeStart - branchStartAt) / fadeInSec))
+        : 1;
+      const endTime = fadeStart + fadeDur;
+      branchGain.gain.cancelScheduledValues(fadeStart);
+      branchGain.gain.setValueAtTime(startGain, fadeStart);
+      branchGain.gain.linearRampToValueAtTime(0, endTime);
+      for (const [node, nodeAt] of Array.from(nodes.entries())) {
+        if (nodeAt >= endTime - 0.0005) {
+          nodes.delete(node);
+          try { node.stop(); } catch { /* already ended */ }
+          try { node.disconnect(); } catch { /* already disconnected */ }
+        } else {
+          try { node.stop(endTime + 0.005); } catch { /* already ended */ }
+        }
       }
-      const length = Math.min(remaining, blockSize);
-      const at = startAt + frame / sr;
-      if (at + length / sr > ctx.currentTime) {
-        const chunk = ctx.createBuffer(input.length, length, sr);
-        const output = input.map((_, i) => chunk.getChannelData(i));
-        previous = stretchBlock(input, output, sr, Math.round(offset * sr),
-          Math.round(end * sr), frame, rate, previous);
-        enqueue(chunk, at, 0, false);
-      } else previous = -1;
-      frame += length;
+      if (nodes.size === 0) cleanupGain();
     }
-    timer = window.setTimeout(pump, 45);
-  }
-  function primeHidden() {
-    if (!document.hidden || timer === undefined) return;
-    window.clearTimeout(timer);
-    timer = undefined;
+
+    const branch: Branch = { startAt: branchStartAt, cancelNow, fadeOutAt };
     pump();
+    if (timer !== undefined) document.addEventListener("visibilitychange", primeHidden);
+    return branch;
   }
-  pump();
-  if (timer !== undefined) document.addEventListener("visibilitychange", primeHidden);
+
+  let activeBranch = createBranch(initialStartAt, initialOffset, initialRate, 0);
+  let pendingBranch: Branch | null = null;
+
   return {
     stop() {
-      document.removeEventListener("visibilitychange", primeHidden);
-      window.clearTimeout(timer);
-      for (const node of nodes) { node.stop(); node.disconnect(); }
-      nodes.clear();
+      activeBranch.cancelNow();
+      pendingBranch?.cancelNow();
+      pendingBranch = null;
+      for (const branch of Array.from(fadingBranches)) branch.cancelNow();
+      fadingBranches.clear();
+    },
+    setRate(nextRate: number, handoffAt: number, handoffOffset: number) {
+      if (pendingBranch && ctx.currentTime >= pendingBranch.startAt) {
+        activeBranch = pendingBranch;
+        pendingBranch = null;
+      }
+      if (pendingBranch) {
+        if (Math.abs(pendingBranch.startAt - handoffAt) < 0.002) {
+          pendingBranch.cancelNow();
+          pendingBranch = createBranch(handoffAt, handoffOffset, nextRate, CROSSFADE_SEC);
+          return;
+        }
+        activeBranch = pendingBranch;
+        pendingBranch = null;
+      }
+      fadingBranches.add(activeBranch);
+      activeBranch.fadeOutAt(handoffAt, CROSSFADE_SEC);
+      const next = createBranch(handoffAt, handoffOffset, nextRate, CROSSFADE_SEC);
+      if (handoffAt > ctx.currentTime) pendingBranch = next;
+      else activeBranch = next;
     },
   };
 }

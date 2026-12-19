@@ -3,7 +3,7 @@ type Loop = { startSec: number; endSec: number };
 type Point = { t: number; level: 0 | 1 | 2 | 3 };
 type Window = {
   cur: number; at: number; rate: number; nextRate: number;
-  offset: number; ahead: number; lap: number; loop: Loop | null;
+  offset: number; ahead: number; lap: number; loop: Loop | null; minAt?: number;
 };
 type Event = Point & { at: number; lap: number; key: string };
 type Source = Pick<AudioScheduledSourceNode, "stop" | "disconnect">;
@@ -20,7 +20,8 @@ function lowerBound(track: Point[], t: number) {
 
 export const TRAINER_STEP = 0.05;
 export function trainerRate(rate: number, enabled: boolean) {
-  return enabled ? Math.min(1, Math.round((rate + TRAINER_STEP) * 100) / 100) : rate;
+  if (!enabled || rate >= 1) return rate;
+  return Math.min(1, Math.round((rate + TRAINER_STEP) * 100) / 100);
 }
 
 export class ClickQueue {
@@ -38,6 +39,19 @@ export class ClickQueue {
     this.generation++;
   }
 
+  cancelFrom(cutoffAt: number, reason: string, report?: (event: Event, reason: string) => void) {
+    for (const [key, { event, nodes }] of this.pending) {
+      if (event.at >= cutoffAt - 0.0005) {
+        report?.(event, reason);
+        for (const node of nodes) {
+          try { node.stop(); node.disconnect(); } catch { /* already ended */ }
+        }
+        this.pending.delete(key);
+      }
+    }
+    this.generation++;
+  }
+
   schedule(track: Point[], w: Window, fire: (event: Event) => Source[]) {
     const { cur, at, loop, offset, rate, nextRate, lap, ahead } = w;
     for (const [key, item] of this.pending) {
@@ -51,6 +65,7 @@ export class ClickQueue {
         // the previous frame window, with the next lap's own tempo.
         if (loop && point.t >= loop.endSec - 0.000001) break;
         const when = clock + (point.t - start) / speed + offset;
+        if (w.minAt !== undefined && when < w.minAt - 0.0005) continue;
         if (when > at + ahead) break;
         if (when < at - 0.05 && point.t < start - 0.04) continue;
         const key = [this.generation, turn, point.t].join("/");

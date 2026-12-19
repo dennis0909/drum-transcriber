@@ -62,7 +62,8 @@ import {
 import { BarEditorDrawer } from "./components/BarEditorDrawer";
 import { DrumScoreView } from "./components/DrumScoreView";
 import { IngestPanel } from "./components/IngestPanel";
-import { MultiTrackPlayer, stepRate } from "./components/MultiTrackPlayer";
+import { MultiTrackPlayer } from "./components/MultiTrackPlayer";
+import { stepBpmRate } from "./components/playbackRate";
 import { SongLibrary } from "./components/SongLibrary";
 import { StructureTimeline } from "./components/StructureTimeline";
 import { findBarIndexAt, playbackClock } from "./hooks/playbackClock";
@@ -1079,7 +1080,7 @@ export function App() {
         if (editingBarNum !== null) {
           handleEditorNavigate(delta);
         } else if (!e.shiftKey) {
-          setPlaybackRate(rate => stepRate(rate, delta));
+          setPlaybackRate(rate => stepBpmRate(rate, delta, score.meta.primary_bpm * bpmMultiplier));
         } else {
           const cur = currentBarNum() ?? 1;
           goToBar(Math.min(score.bars.length, Math.max(1, cur + delta)));
@@ -1454,6 +1455,7 @@ export function App() {
             loopRange={loopRange}
             loopPendingStart={loopPendingStart}
             playbackRate={playbackRate}
+            bpmMultiplier={bpmMultiplier}
             isMobile={isMobileUI}
             onPlaybackRateChange={setPlaybackRate}
             onSetLoopPoint={handleSetLoopPoint}

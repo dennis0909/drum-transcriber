@@ -98,7 +98,7 @@ test('download a set, reject a torn refresh, cold-start offline, play, switch so
   await p.waitForFunction(()=>started.some(([n])=>n==='AudioBufferSourceNode') &&
     new Set(started.filter(([n])=>n==='OscillatorNode').map(([,time])=>time)).size>=3)
   const clicks=await p.evaluate(()=>[...new Set(started.filter(([n])=>n==='OscillatorNode').map(([,time])=>time))])
-  assert.ok(Math.abs(clicks[2]-clicks[1]-60/songs[1].primary_bpm/.9)<.005)
+  assert.ok(Math.abs(clicks[2]-clicks[1]-60/(Math.round(songs[1].primary_bpm)-1))<.005)
   await p.keyboard.press('Space')
   await p.locator('.overflow-x-auto div[title^="Bar 5 "]').first().click()
   await p.keyboard.press('l')

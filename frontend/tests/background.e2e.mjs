@@ -65,7 +65,7 @@ test('background Click and half speed queue past throttled timers and stop on in
       return start.call(this,at,...args)
     }
   })
-  for(let i=0;i<5;i++)await p.locator('[aria-label="減速"]').click()
+  await p.getByRole('slider',{name:'播放速度'}).fill('62')
   await p.locator('button[title^="節拍器開/關"]').first().click()
   await play(p)
   await p.waitForFunction(()=>window.ctx&&session.playbackState==='playing')

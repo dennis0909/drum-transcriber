@@ -44,3 +44,43 @@ test('W04 cancel each voice once, new session can replay the same beat',()=>{
   assert.equal(stops,4)
   assert.deepEqual(log,[['0/0/2','seek'],['1/0/2','pause']])
 })
+
+test('trainerRate does not slow down speeds at or above 1x', () => {
+  assert.equal(trainerRate(1, true), 1)
+  assert.equal(trainerRate(1.2, true), 1.2)
+  assert.equal(trainerRate(1.5, true), 1.5)
+  assert.equal(trainerRate(0.98, true), 1)
+})
+
+for (const [fromRate, toRate] of [[1, 0.9], [0.95, 1.2]]) {
+  for (const offset of [-0.1, 0, 0.1]) {
+    test(`cancelFrom + minAt hands off cleanly ${fromRate}->${toRate} offset=${offset}`, () => {
+      const step = 60 / 124
+      const track = Array.from({ length: 16 }, (_, i) => ({ t: i * step, level: i % 4 === 0 ? 0 : 1 }))
+      const q = new ClickQueue()
+      const cancelled = new Set()
+      const scheduled = []
+      const fire = e => {
+        scheduled.push(e)
+        return [{ stop() { cancelled.add(e.key) }, disconnect() {} }]
+      }
+      const handoffSong = 2.15 * step
+      const handoffAt = 1 + handoffSong / fromRate
+      q.schedule(track, { cur: 0, at: 1, rate: fromRate, nextRate: fromRate, offset, ahead: 6, lap: 0, loop: null }, fire)
+      q.cancelFrom(handoffAt, 'rate handoff')
+      q.schedule(track, { cur: handoffSong, at: handoffAt, rate: toRate, nextRate: toRate, offset, ahead: 6, lap: 0, loop: null, minAt: handoffAt }, fire)
+      const active = scheduled.filter(e => !cancelled.has(e.key)).sort((a, b) => a.t - b.t)
+      const beats = active.map(e => e.t)
+      assert.equal(new Set(beats).size, beats.length)
+      for (const e of active) {
+        const expected = e.at < handoffAt - 0.0005
+          ? 1 + e.t / fromRate + offset
+          : handoffAt + (e.t - handoffSong) / toRate + offset
+        assert.ok(Math.abs(e.at - expected) < 1e-7, JSON.stringify({ e, expected, handoffAt }))
+      }
+      const expectedCount = track.filter(p => (1 + p.t / fromRate + offset < handoffAt - 0.0005)
+        || (handoffAt + (p.t - handoffSong) / toRate + offset >= handoffAt - 0.0005 && handoffAt + (p.t - handoffSong) / toRate + offset <= handoffAt + 6)).length
+      assert.equal(active.length, expectedCount)
+    })
+  }
+}
