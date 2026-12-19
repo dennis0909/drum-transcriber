@@ -1,3 +1,4 @@
+import { createClickBus } from "./clickBus";
 import { playClockTrack } from "./clockTrack";
 import { DecodeCache } from "./DecodeCache";
 import { ClickQueue, trainerRate, TRAINER_STEP } from "./clickSchedule";
@@ -235,6 +236,7 @@ interface MetroPrefs {
   timbre: ClickTimbreId;
   volume: number;
   offsetMs: number;
+  bypassOffset: boolean;
   grids: ClickGrid[];
   countInBars: CountInBars;
   ledVisible: boolean;
@@ -245,6 +247,7 @@ const DEFAULT_METRO_PREFS: MetroPrefs = {
   timbre: "digital",
   volume: DEFAULT_METRO_VOLUME,
   offsetMs: 0,
+  bypassOffset: false,
   grids: [4],
   countInBars: 0,
   ledVisible: true,
@@ -276,7 +279,7 @@ function loadMetroPrefs(): MetroPrefs {
       : DEFAULT_METRO_PREFS.countInBars;
     const ledVisible = typeof parsed.ledVisible === "boolean" ? parsed.ledVisible : DEFAULT_METRO_PREFS.ledVisible;
     const ledStyle: BeatLedStyle = parsed.ledStyle === "traffic" ? "traffic" : DEFAULT_METRO_PREFS.ledStyle;
-    return { timbre, volume, offsetMs, grids, countInBars, ledVisible, ledStyle };
+    return { timbre, volume, offsetMs, bypassOffset: parsed.bypassOffset === true, grids, countInBars, ledVisible, ledStyle };
   } catch {
     return DEFAULT_METRO_PREFS;
   }
@@ -324,18 +327,6 @@ const BELL_SOUND: Record<ClickLevel, { hz: number; gain: number; dur: number }> 
   2: { hz: 1180, gain: 0.62, dur: 0.055 },
   3: { hz: 980, gain: 0.42, dur: 0.045 },
 };
-
-/** Soft-limiter waveshaper curve capping loud click transients smoothly below 0 dBFS. */
-function createClickLimiterCurve() {
-  const n = 2048;
-  const curve = new Float32Array(new ArrayBuffer(n * 4));
-  const norm = Math.tanh(2.6);
-  for (let i = 0; i < n; i++) {
-    const x = (2 * i) / (n - 1) - 1;
-    curve[i] = (Math.tanh(2.6 * x) / norm) * 0.96;
-  }
-  return curve;
-}
 
 /** Click times on the AI beat grid; 8ths and 16ths split each beat evenly, so they follow tempo drift. */
 function buildClickTrack(beats: ScoreDocument["beats"], grids: ReadonlySet<ClickGrid>, end: number): MetroClick[] {
@@ -546,7 +537,9 @@ export function MultiTrackPlayer({
   const [trainer, setTrainer] = useState(false);
   const [clickGrids, setClickGrids] = useState<ReadonlySet<ClickGrid>>(() => new Set<ClickGrid>(initialMetroPrefs.grids));
   const [clickTimbre, setClickTimbre] = useState<ClickTimbreId>(initialMetroPrefs.timbre);
-  const [clickOffsetMs, setClickOffsetMs] = useState<number>(initialMetroPrefs.offsetMs);
+  const [practiceOffsetMs, setPracticeOffsetMs] = useState(initialMetroPrefs.offsetMs);
+  const [bypassOffset, setBypassOffset] = useState(initialMetroPrefs.bypassOffset);
+  const clickOffsetMs = bypassOffset ? 0 : practiceOffsetMs;
   const [ledVisible, setLedVisible] = useState<boolean>(initialMetroPrefs.ledVisible);
   const [ledStyle, setLedStyle] = useState<BeatLedStyle>(initialMetroPrefs.ledStyle);
   const toggleLedStyle = () => setLedStyle((prev) => (prev === "numbers" ? "traffic" : "numbers"));
@@ -620,13 +613,14 @@ export function MultiTrackPlayer({
     saveMetroPrefs({
       timbre: clickTimbre,
       volume: metroVolumeVal,
-      offsetMs: clickOffsetMs,
+      offsetMs: practiceOffsetMs,
+      bypassOffset,
       grids: CLICK_GRIDS.filter((g) => clickGrids.has(g)),
       countInBars,
       ledVisible,
       ledStyle,
     });
-  }, [clickTimbre, metroVolumeVal, clickOffsetMs, clickGrids, countInBars, ledVisible, ledStyle]);
+  }, [clickTimbre, metroVolumeVal, practiceOffsetMs, bypassOffset, clickGrids, countInBars, ledVisible, ledStyle]);
 
   const cycleCountInBars = () =>
     setCountInBars((prev) => COUNT_IN_BARS_OPTIONS[(COUNT_IN_BARS_OPTIONS.indexOf(prev) + 1) % COUNT_IN_BARS_OPTIONS.length]);
@@ -641,8 +635,10 @@ export function MultiTrackPlayer({
   useLayoutEffect(() => {
     clickTrackRef.current = clickTrack;
     if (countInActiveRef.current) cancelCountIn();
-    queue.current.cancel("grid or sync changed");
-  }, [clickTrack, clickOffsetMs, clickTimbre]);
+    queue.current.cancel("grid or timbre changed");
+    // Offset changes apply to the next unscheduled beat. Retain queued keys
+    // so the lookback window cannot replay a beat that has already sounded.
+  }, [clickTrack, clickTimbre]);
 
   useEffect(() => {
     if (!metroPanelOpen) return;
@@ -665,14 +661,9 @@ export function MultiTrackPlayer({
 
   function ensureClickBus(ctx: AudioContext): AudioNode {
     if (clickBusRef.current?.ctx === ctx) return clickBusRef.current.input;
-    const preGain = ctx.createGain();
-    preGain.gain.value = 0.5;
-    const shaper = ctx.createWaveShaper();
-    shaper.curve = createClickLimiterCurve();
-    shaper.oversample = "2x";
-    preGain.connect(shaper).connect(ctx.destination);
-    clickBusRef.current = { ctx, input: preGain };
-    return preGain;
+    const input = createClickBus(ctx);
+    clickBusRef.current = { ctx, input };
+    return input;
   }
 
   function ensureNoiseBuffer(ctx: AudioContext): AudioBuffer {
@@ -2253,29 +2244,42 @@ export function MultiTrackPlayer({
           })}
         </div>
       </div>
-      <div className="flex items-center gap-2 text-[11px] text-slate-400">
-        <span className="shrink-0">同步微調</span>
-        <input
-          type="range"
-          min={MIN_CLICK_OFFSET_MS}
-          max={MAX_CLICK_OFFSET_MS}
-          step={5}
-          value={clickOffsetMs}
-          onChange={(e) => setClickOffsetMs(parseInt(e.target.value, 10))}
-          className="w-full accent-sky-400 cursor-pointer h-1.5"
-          aria-label="Click 同步微調"
-        />
-        <button
-          type="button"
-          onClick={() => setClickOffsetMs(0)}
-          title="重設為 0 ms"
-          className={`font-mono text-[10px] w-12 text-right shrink-0 cursor-pointer ${
-            clickOffsetMs === 0 ? "text-slate-400" : "text-sky-300 hover:text-white font-semibold"
-          }`}
-        >
-          {clickOffsetMs > 0 ? `+${clickOffsetMs}` : clickOffsetMs}ms
-        </button>
-      </div>
+      <fieldset disabled={countingIn} className="space-y-1 text-[11px] text-slate-400 disabled:opacity-60">
+        <legend className="sr-only">Click 同步微調</legend>
+        <div className="grid grid-cols-2 gap-1">
+          <button type="button" aria-pressed={bypassOffset}
+            className={toggleClass(bypassOffset) + " justify-center min-h-9"}
+            onClick={() => setBypassOffset(true)}>原拍 0 ms</button>
+          <button type="button" aria-pressed={!bypassOffset}
+            className={toggleClass(!bypassOffset) + " justify-center min-h-9"}
+            onClick={() => setBypassOffset(false)}>
+            跟打 {practiceOffsetMs > 0 ? "+" : ""}{practiceOffsetMs} ms
+          </button>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="shrink-0">提早</span>
+          <input
+            type="range"
+            min={MIN_CLICK_OFFSET_MS}
+            max={MAX_CLICK_OFFSET_MS}
+            step={5}
+            value={clickOffsetMs}
+            onChange={(e) => {
+              setPracticeOffsetMs(Number(e.target.value));
+              setBypassOffset(false);
+            }}
+            className="w-full min-w-0 accent-sky-400 cursor-pointer h-8"
+            aria-label="Click 同步微調"
+            aria-valuetext={clickOffsetMs + " ms"}
+          />
+          <span className="shrink-0">延後</span>
+          <button type="button" onClick={() => setPracticeOffsetMs(0)}
+            disabled={bypassOffset || practiceOffsetMs === 0}
+            aria-label="重設跟打為 0 ms"
+            className="shrink-0 h-8 text-sky-300 disabled:text-slate-500 cursor-pointer">歸零</button>
+        </div>
+        <p>{countingIn ? "預備拍結束後可調整" : "滑桿只移動 Click。切回原拍會保留跟打設定。"}</p>
+      </fieldset>
       <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
         <div className="flex items-center justify-between text-[11px] text-slate-400">
           <span className="font-semibold text-slate-300">節拍燈號樣式</span>
@@ -2390,7 +2394,7 @@ export function MultiTrackPlayer({
           )}
         </div>
         {metroPanelOpen && !isMobile && (
-          <div className="absolute bottom-full left-0 mb-2 w-80 z-50 rounded-xl border border-slate-700 bg-[#0d1526] shadow-2xl p-3">
+          <div className="absolute bottom-full left-0 mb-2 w-80 max-h-[65dvh] overflow-y-auto z-50 rounded-xl border border-slate-700 bg-[#0d1526] shadow-2xl p-3">
             {metronomeSettings}
           </div>
         )}
