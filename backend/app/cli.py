@@ -59,7 +59,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         print("\n=== 完成分析 ===")
         print(f"專案目錄: {project_dir}")
-        print(f"主速度:   {score.meta.primary_bpm:.1f} BPM (範圍 {score.meta.bpm_range[0]:.1f}–{score.meta.bpm_range[1]:.1f})")
+        from app.pipeline.tempo import display_bpm
+        print(f"主速度:   {display_bpm(score.meta.primary_bpm)} BPM (範圍 {display_bpm(score.meta.bpm_range[0])}–{display_bpm(score.meta.bpm_range[1])})")
         print(f"總小節:   {score.meta.total_bars} (演奏小節 {score.meta.active_drum_bars})")
         print(f"段落數:   {len(score.sections)}")
         for k, v in score.exports.items():

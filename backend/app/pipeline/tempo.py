@@ -20,6 +20,10 @@ def detect(bars: list[BarData], factor=60.0):
     speeds = [len(rr)*factor/(b.end_sec-b.start_sec) for b,rr in zip(bars,rates)]
     marks = {}
     base = speeds[0]
+    # A pickup or clipped first bar must not set the tempo for the entire song.
+    if (len(speeds) >= 4 and _close(base, speeds[1], .075)
+            and all(_close(x, speeds[1], .025) for x in speeds[2:4])):
+        base = median(speeds[1:4])
     def put(i, kind, bpm, uncertain=False, beat=1):
         marks[i] = TempoMark(kind=kind, bpm=round(bpm,1), beat=beat,
                              source="review" if uncertain else "auto")
@@ -41,7 +45,9 @@ def detect(bars: list[BarData], factor=60.0):
         j = i
         while j < limit and .009*speeds[j-1] <= sign*(speeds[j]-speeds[j-1]) <= .08*speeds[j-1]:
             j += 1
-        if j-i >= 3 and not _close(speeds[j-1],prev,.06):
+        if (j-i >= 3 and not _close(speeds[j-1],prev,.06)
+                and not any(b.is_tacet for b in bars[i-1:j])
+                and all(_close(r, speeds[k], .12) for k in range(i-1,j) for r in rates[k])):
             suspect = False
             level = speeds[j-1]
             put(i,"accel" if sign>0 else "rit",level)
@@ -50,8 +56,10 @@ def detect(bars: list[BarData], factor=60.0):
             continue
         # A stable new plateau can begin halfway through a measure.
         rr = rates[i]
-        following = speeds[i+1:i+4]
-        if following and not _close(following[0],level,.07):
+        following = speeds[i+1:min(i+4,limit)]
+        if (following and not _close(following[0],level,.07)
+                and not any(b.is_tacet for b in bars[i:i+3])
+                and all(_close(r, following[0], .075) for row in rates[i+1:i+3] for r in row)):
             new = following[0]
             for k in range(1,len(rr)):
                 if (all(_close(v,level) for v in rr[:k]) and all(_close(v,new) for v in rr[k:])
@@ -63,21 +71,37 @@ def detect(bars: list[BarData], factor=60.0):
             if i in marks:
                 i += 1
                 continue
-        tail = speeds[i:i+3]
-        stable = len(tail)>=2 and all(_close(v,x) for v in tail)
-        if stable and not _close(x,level,.045) and not _close(median(tail),level,.045):
-            target = median(tail)
-            trouble = (not _close(target,level,.40) or any(not _close(v,x,.18) for v in rr)
-                       or any(any(not _close(v,speeds[k],.15) for v in rates[k]) for k in range(i,i+len(tail)))
-                       or bars[i].is_tacet or len(tail)<3)
-            put(i,"return" if _close(target,base,.018) else "step",x,trouble)
-            level = target
-            suspect = False
-        elif not stable and not _close(x,level,.075) and not _close(x,prev,.05):
+        tail = speeds[i:min(i+3,limit)]
+        # Two clean measures can be a real break. A single jump is review-only.
+        pair = tail[:2]
+        short = (len(pair)==2 and _close(pair[0],pair[1],.012)
+                 and all(_close(v, pair[0], .018) for row in rates[i:i+2] for v in row))
+        stable = len(tail)==3 and all(_close(v,x) for v in tail)
+        width = 3 if stable else 2
+        target = median(tail[:width])
+        # Brief 3:2 or half/double tracking switches are ambiguous even
+        # when the tracker produces perfectly even intervals.
+        alias = any(_close(target/level, ratio, .025) for ratio in (.5, 2/3, 1.5, 2))
+        sustained = (i+4 <= limit and all(_close(v,target) for v in speeds[i:i+4])
+                     and not any(b.is_tacet for b in bars[i:i+4]))
+        tolerance = .035 if short else .045
+        if (stable or short) and not _close(x,level,tolerance) and not _close(target,level,tolerance):
+            trouble = (((alias or not _close(target,level,.40)) and not sustained
+                        and not _close(target,base,.018))
+                       or any(not _close(v,speeds[k],.15) for k in range(i,i+width) for v in rates[k])
+                       or any(b.is_tacet for b in bars[i:i+width]))
+            # An uncertain plateau must never become the baseline. Retry on
+            # the next bar so a real change after silence is still detected.
+            if not trouble:
+                put(i,"return" if _close(target,base,.018) else "step",target)
+                level = target
+            elif not suspect:
+                put(i,"step",x,True)
+            suspect = trouble
+        elif not _close(x,level,.075) and not _close(x,prev,.05):
             put(i,"step",x,True)
             suspect = True
         elif suspect and _close(x,level):
-            put(i,"return" if _close(x,base) else "step",x,True)
             suspect = False
         i += 1
     return marks
@@ -171,6 +195,11 @@ def apply_edits(current: ScoreDocument, score: ScoreDocument):
         refresh(score)
 
 
+def display_bpm(value):
+    # Positive BPM, with the same half-up rule as Math.round in the UI.
+    return int(value + .5)
+
+
 def label(mark):
     direction = {"start":"","step":"","accel":"accel. → ","rit":"rit. → ","return":"a tempo "}[mark.kind]
-    return f'{"? " if mark.source=="review" else ""}{direction}BPM {mark.bpm:g}'
+    return f'{"? " if mark.source=="review" else ""}{direction}BPM {display_bpm(mark.bpm)}'

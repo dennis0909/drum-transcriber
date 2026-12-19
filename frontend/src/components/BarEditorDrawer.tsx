@@ -221,7 +221,7 @@ export function BarEditorDrawer({
             <span className="px-2 py-0.5 rounded bg-slate-800 text-xs font-mono text-sky-300 border border-slate-700">段落 {draft.section_code}</span>
           )}
           <span className="text-[11px] font-mono text-slate-400">
-            {draft.start_sec.toFixed(2)}s · {draft.local_bpm.toFixed(1)} BPM
+            {draft.start_sec.toFixed(2)}s · {Math.round(draft.local_bpm)} BPM
           </span>
           {draft.needs_review && <span className="text-[11px] text-amber-300">覆核：{draft.review_reason}</span>}
         </div>

@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Optional
 
-from app.pipeline.tempo import label
+from app.pipeline.tempo import display_bpm, label
 from app.models.score import LOWER_VOICES, UPPER_VOICES, BarData, ScoreDocument
 
 CHROME_PATH = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -752,7 +752,7 @@ def _render_section_rows_html(sections: list) -> str:
         f"<td class='mono'>{_fmt_time(s.start_sec)} – {_fmt_time(s.end_sec)}</td>"
         f"<td class='mono'>{s.start_bar} – {s.end_bar}</td>"
         f"<td class='center bold'>{s.end_bar - s.start_bar + 1}</td>"
-        f"<td class='mono center'>{s.avg_bpm:.1f}</td>"
+        f"<td class='mono center'>{display_bpm(s.avg_bpm)}</td>"
         f"<td class='center italic'>{html.escape(s.dynamics)}</td>"
         f"<td>{html.escape(s.primary_cymbal)}</td>"
         f"<td>{html.escape(_section_note_cell(s))}</td>"
@@ -874,8 +874,8 @@ def render_score_html(score: ScoreDocument) -> str:
               <div class="callout-card">
                 <h3>🥁 速度與記譜摘要</h3>
                 <ul>
-                  <li><strong>中位速度：</strong>{meta.primary_bpm:.1f} BPM（{html.escape(meta.time_signature)}），雙倍參考 {meta.double_time_bpm:.1f} BPM。</li>
-                  <li><strong>速度曲線（? 待覆核）：</strong>{bpm_lo:.1f} – {bpm_hi:.1f} BPM，全曲 {meta.total_bars} 小節（實際演奏 {meta.active_drum_bars} 小節）。</li>
+                  <li><strong>中位速度：</strong>{display_bpm(meta.primary_bpm)} BPM（{html.escape(meta.time_signature)}），雙倍參考 {display_bpm(meta.double_time_bpm)} BPM。</li>
+                  <li><strong>速度曲線（? 待覆核）：</strong>{display_bpm(bpm_lo)} – {display_bpm(bpm_hi)} BPM，全曲 {meta.total_bars} 小節（實際演奏 {meta.active_drum_bars} 小節）。</li>
                 </ul>
               </div>
             </div>
@@ -886,7 +886,7 @@ def render_score_html(score: ScoreDocument) -> str:
             <section class="page">
               <div class="page-header">
                 <div class="ph-left"><strong>{title_esc}</strong> — 爵士鼓完整採譜</div>
-                <div class="ph-right">中位 {meta.primary_bpm:.1f} BPM ({html.escape(meta.time_signature)}) &nbsp;|&nbsp; 第 {first_bar}–{last_bar} 小節</div>
+                <div class="ph-right">中位 {display_bpm(meta.primary_bpm)} BPM ({html.escape(meta.time_signature)}) &nbsp;|&nbsp; 第 {first_bar}–{last_bar} 小節</div>
               </div>
               <div class="systems-wrap{' compact-wrap' if p_num == total_pages else ''}">
                 {svgs}
@@ -1077,16 +1077,16 @@ def render_score_html(score: ScoreDocument) -> str:
       <div class="sub">來源檔案：{html.escape(meta.source_file)} &nbsp;•&nbsp; 曲長：{dur_str} ({meta.duration_sec:.1f} 秒) &nbsp;•&nbsp; {engine_label}</div>
     </div>
     <div class="hero-badge">
-      <div class="bpm">中位 {meta.primary_bpm:.1f} BPM</div>
-      <div class="bpm-sub">{html.escape(meta.time_signature)} 拍（雙倍參考 {meta.double_time_bpm:.1f} BPM）</div>
+      <div class="bpm">中位 {display_bpm(meta.primary_bpm)} BPM</div>
+      <div class="bpm-sub">{html.escape(meta.time_signature)} 拍（雙倍參考 {display_bpm(meta.double_time_bpm)} BPM）</div>
     </div>
   </div>
 
   <div class="kpi-grid">
     <div class="kpi">
       <div class="k-label">速度區間 (BPM Curve)</div>
-      <div class="k-val">{bpm_lo:.1f} → {bpm_hi:.1f}</div>
-      <div class="k-note">中位速度 {meta.primary_bpm:.1f} BPM</div>
+      <div class="k-val">{display_bpm(bpm_lo)} → {display_bpm(bpm_hi)}</div>
+      <div class="k-note">中位速度 {display_bpm(meta.primary_bpm)} BPM</div>
     </div>
     <div class="kpi">
       <div class="k-label">全曲總小節數</div>

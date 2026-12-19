@@ -91,6 +91,86 @@ def repair_phase(frames, hits, drum=None, mix=None):
             )
 
 
+def _mix_attack(audio, t):
+    """Locate a sharp broadband attack using 4 ms energy increments."""
+    import numpy as np
+
+    sr = audio.samplerate
+    start = max(0, round((t - .095) * sr))
+    audio.seek(start)
+    y = audio.read(round(.19 * sr), dtype="float32", always_2d=True)
+    hop = round(.002 * sr)
+    if len(y) < 90 * hop:
+        return None
+    energy = np.linalg.norm(y[:len(y)//hop*hop].reshape(-1, hop*y.shape[1]), axis=1)
+    rise = energy[2:] - energy[:-2]
+    j = int(np.argmax(rise))
+    if rise[j] <= max(.001, 3 * np.median(np.abs(rise))):
+        return None
+    return (start + (j + 1.5)*hop) / sr
+
+
+def stabilize_beats(frames, drum, mix_audio):
+    """Require an independent transient in the original recording."""
+    if mix_audio is None or drum is None or not drum.available:
+        return
+    import soundfile as sf
+
+    try:
+        audio = sf.SoundFile(mix_audio)
+    except (OSError, sf.LibsndfileError):
+        # Some formats are available only through the importer's ffmpeg decoder.
+        return
+    with audio:
+        _stabilize_beats(frames, drum, audio)
+
+
+def _stabilize_beats(frames, drum, audio):
+    """Correct isolated early/late interior beats, never rescale a passage.
+
+    Fit the pulse without the suspect beat. A genuine change of pace has
+    different slopes either side, and a pushed stroke on a steady grid has
+    no compensated period error. Neither should move the Click.
+    """
+    points = [(bar, k, t) for bar in frames for k, t in enumerate(bar["beat_times"])]
+    for j in range(4, len(points) - 4):
+        bar, k, t = points[j]
+        window = points[j - 4:j + 5]
+        if not k or any(b.get("tempo_edit") or b.get("original_beats") or b["is_tacet"]
+                        for b, _, _ in window):
+            continue
+        left, right = (t - points[j - 1][2]), (points[j + 1][2] - t)
+        if abs(left - right) < .014:
+            continue
+        before = (points[j-1][2] - points[j-4][2]) / 3
+        after = (points[j+4][2] - points[j+1][2]) / 3
+        period = (points[j+4][2] - points[j-4][2]) / 8
+        if not .24 <= period <= 1 or abs(before-after) > .035 * period:
+            continue
+        offsets = [u - (i-4)*period for i, (_, _, u) in enumerate(window) if i != 4]
+        target = median(offsets)
+        if max(abs(x-target) for x in offsets) > min(.020, .05*period):
+            continue
+        if not .007 <= abs(target-t) <= min(.080, .15*period):
+            continue
+        midpoint = (points[j-1][2] + points[j+1][2]) / 2
+        if abs(t-midpoint) - abs(target-midpoint) < .004:
+            continue
+        # Never force a beat into silence or away from a competing stroke.
+        peaks = [drum.peak_time(t, v, .085) for v in ("BD", "SD", "HH", "CY")
+                 if drum.at(t, v, .085) >= .45]
+        if (peaks and min(abs(p-target) for p in peaks) <= .018
+                and all(abs(p-target) + .003 < abs(p-t) for p in peaks)):
+            try:
+                attack = _mix_attack(audio, t)
+            except (OSError, RuntimeError):
+                # A non-seekable recording cannot verify any further moves.
+                return
+            if (attack is not None and abs(attack-target) <= .015
+                    and abs(attack-target) + .003 < abs(attack-t)):
+                bar["beat_times"][k] = round(target, 6)
+
+
 def repeated_strokes(items, duration):
     """A shared beat may need a finer grid even when only the feet subdivide it."""
     for i, (a, h) in enumerate(items):

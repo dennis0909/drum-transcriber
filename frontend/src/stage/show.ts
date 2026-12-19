@@ -36,7 +36,7 @@ export async function readSong(id:string):Promise<Song>{
     const m=b.tempo_mark;
     if (!m || m.kind==="start") return [];
     const name={step:"變速",rit:"漸慢",accel:"漸快",return:"回原速"}[m.kind];
-    return [{bar:b.bar,label:(m.source==="review"?"待覆核 · ":"")+"#"+b.bar+" 第"+m.beat+"拍 "+name+" "+m.bpm+" BPM"}];
+    return [{bar:b.bar,label:(m.source==="review"?"待覆核 · ":"")+"#"+b.bar+" 第"+m.beat+"拍 "+name+" "+Math.round(m.bpm)+" BPM"}];
   });
   return {id,title,tempo,revision:hash(JSON.stringify(score)),bpm:Math.round(score.bars[0]?.tempo_mark?.bpm??primary_bpm),count:"鼓手",start:1,
           countIn:0,bars:score.bars.length,lead:score.bars[0]?.start_sec??0,ending:"",resume:"",cues,rows:sys.systems};
@@ -72,7 +72,7 @@ function renderSong(song:Song){
      <p>${c.free?"自由速度":esc(c.meter)+" · "+esc(c.groups)} · ${c.locked?"第一拍已確認":"手動進拍"}　${esc(c.note)}</p>${staff}</section>`;
   }).join("");
   return `<article data-name="${esc(song.title)}" data-start="${entry}">
-    <h1>${esc(song.title)} · ♩ ${song.bpm}</h1><p>${esc(song.count)}數拍 · 預備 ${song.countIn} 節 · 起點 #${song.start} · 前導 ${song.lead.toFixed(3)}s</p>
+    <h1>${esc(song.title)} · ♩ ${Math.round(song.bpm)}</h1><p>${esc(song.count)}數拍 · 預備 ${song.countIn} 節 · 起點 #${song.start} · 前導 ${song.lead.toFixed(3)}s</p>
     <p>接回 ${esc(song.resume)}　結尾 ${esc(song.ending)}</p>${pages}
     <small>核准譜 ${song.revision.slice(0,12)} · 手動提示拍號不改寫原譜</small></article>`;
 }

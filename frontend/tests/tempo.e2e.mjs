@@ -10,7 +10,7 @@ test('Two-bar warning, tempo draft, bounds and undo without a score write',async
     if(r.request().method()!=='GET'){writes++;return r.abort()}
     if(path==='/api/songs/demo-rock-anthem'){
       const doc=score('demo-rock-anthem')
-      doc.bars[2].tempo_mark={kind:'rit',source:'auto',beat:1,bpm:100}
+      doc.bars[2].tempo_mark={kind:'rit',source:'auto',beat:1,bpm:99.5}
       await r.fulfill({json:doc,headers:{etag:'"v1"'}})
       return true
     }
@@ -27,7 +27,8 @@ test('Two-bar warning, tempo draft, bounds and undo without a score write',async
   const bpm=p.getByLabel('目標 BPM')
   await bpm.fill('200')
   assert.equal(await apply.isDisabled(),true)
-  await bpm.fill('105')
+  await bpm.fill('104.7')
+  assert.equal(await bpm.inputValue(),'105')
   await apply.click()
   const changes=p.getByText(/儲存 \d+ 個修改/)
   await changes.first().waitFor()

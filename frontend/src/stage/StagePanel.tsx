@@ -91,7 +91,7 @@ export function StagePanel({available,current,dirty,close}:{available:SongSummar
       {songs.map((s,i)=><section key={i}>
         <h3>{i+1}　{s.title}</h3><small>共 {s.bars} 小節 · {s.revision.slice(0,12)}</small>
         <div className="show-line">
-          <label>演出 BPM<input type="number" value={s.bpm} onChange={e=>edit(i,{bpm:+e.target.value})}/></label>
+          <label>演出 BPM<input type="number" step={1} value={Math.round(s.bpm)} onChange={e=>edit(i,{bpm:Math.round(+e.target.value)})}/></label>
           <label>起始小節<input type="number" value={s.start} onChange={e=>edit(i,{start:+e.target.value})}/></label>
           <label>誰數拍<input value={s.count} onChange={e=>edit(i,{count:e.target.value})}/></label>
           <label>預備小節<select value={s.countIn} onChange={e=>edit(i,{countIn:+e.target.value})}>{[0,1,2,4].map(n=><option key={n}>{n}</option>)}</select></label>

@@ -1,3 +1,4 @@
+import { displayTempos } from "./Tempo";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Repeat } from "lucide-react";
 import { playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
@@ -150,7 +151,7 @@ export function StructureTimeline({
   const bpmPoints = useMemo(() => {
     const bars = score.bars;
     if (!bars.length) return "";
-    const bpms = bars.map((b) => b.local_bpm * bpmMultiplier);
+    const bpms = displayTempos(bars, score.meta.primary_bpm).map(t => t.bpm * bpmMultiplier);
     // Do not let an incomplete last measure flatten the curve.
     if (bpms.length > 2 && Math.abs(bpms.at(-1)! / bpms.at(-2)! - 1) > .09 && !bars.at(-1)?.tempo_mark)
       bpms.pop();
@@ -158,13 +159,13 @@ export function StructureTimeline({
     const maxB = Math.max(...bpms) + 2;
     const span = Math.max(maxB - minB, 4);
     return bars.slice(0,bpms.length)
-      .map((b) => {
+      .map((b, i) => {
         const cx = (((b.start_sec + b.end_sec) * 0.5) / duration) * 1000;
-        const cy = 60 - ((b.local_bpm * bpmMultiplier - minB) / span) * 48;
+        const cy = 60 - ((bpms[i] - minB) / span) * 48;
         return `${cx.toFixed(1)},${cy.toFixed(1)}`;
       })
       .join(" ");
-  }, [score.bars, bpmMultiplier, duration]);
+  }, [score.bars, score.meta.primary_bpm, bpmMultiplier, duration]);
 
   const reviewBars = review.bars;
 
@@ -230,7 +231,7 @@ export function StructureTimeline({
                 key={sec.id}
                 type="button"
                 onClick={() => onSeek(sec.start_sec)}
-                title={`${sec.code} · ${sec.name} · Bar ${sec.start_bar}–${sec.end_bar} · ${(sec.avg_bpm * bpmMultiplier).toFixed(1)} BPM · ${sec.primary_cymbal}`}
+                title={`${sec.code} · ${sec.name} · Bar ${sec.start_bar}–${sec.end_bar} · ${Math.round(sec.avg_bpm * bpmMultiplier)} BPM · ${sec.primary_cymbal}`}
                 className={`shrink-0 px-2 py-1 rounded-md text-xs font-semibold border transition cursor-pointer ${
                   idx === activeSection ? "bg-sky-500 text-slate-950 border-sky-400 shadow" : theme.pill
                 }`}
@@ -318,7 +319,7 @@ export function StructureTimeline({
               const t=b.beat_times[m.beat-1];
               return <span key={"tempo-"+b.bar} className="absolute top-0 text-xs pointer-events-none"
                 style={{left:(100*t/duration)+"%",color:m.source==="review"?"#fbbf24":"#67e8f9"}}
-                aria-label={"第 "+b.bar+" 小節 "+m.bpm+" BPM"}>▼</span>;
+                aria-label={"第 "+b.bar+" 小節 "+Math.round(m.bpm)+" BPM"}>▼</span>;
             })}
             {bpmPoints && (
               <svg viewBox="0 0 1000 64" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none">
@@ -348,7 +349,7 @@ export function StructureTimeline({
             <div ref={headRef} className="absolute inset-y-0 w-0.5 bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.9)] pointer-events-none" />
           </div>
           <div className="flex items-center justify-between text-[11px] text-slate-500">
-            <span>點擊波形跳轉 · 黃線為各小節 BPM</span>
+            <span>點擊波形跳轉 · 黃線為確認的段落 BPM</span>
             <TimeReadout duration={duration} />
           </div>
         </>

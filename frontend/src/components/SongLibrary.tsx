@@ -547,7 +547,7 @@ export function SongLibrary({
                         {song.title}
                       </div>
                       <div className="text-[11px] text-slate-400 mt-0.5 font-mono truncate whitespace-nowrap">
-                        {song.primary_bpm.toFixed(1)} BPM · {song.total_bars} 小節 · {fmtDur(song.duration_sec)}
+                        {Math.round(song.primary_bpm)} BPM · {song.total_bars} 小節 · {fmtDur(song.duration_sec)}
                       </div>
                     </div>
                   </div>

@@ -3,7 +3,27 @@ import type { BarData, LoopRange, ScoreDocument, TempoEdit } from "../types/scor
 import { findBarIndexAt, usePlaybackSelector } from "../hooks/playbackClock";
 
 const names = {start:"起速",step:"變速",accel:"漸快",rit:"漸慢",return:"回原速",hide:"隱藏標記"};
-const round = (n:number) => Number(n.toFixed(1));
+const round = Math.round;
+
+// Keep display tempo independent of the exact beat clock. A review flag
+// cannot start a new section. A manual edit only retimes its own measure.
+export function displayTempos(bars:BarData[], primary:number) {
+  let level = primary, ramp = false;
+  return bars.map(bar => {
+    const m = bar.tempo_mark;
+    const before = level;
+    if (m?.source === "manual") {
+      return {before, bpm:m.bpm, at:bar.beat_times[m.beat-1]};
+    }
+    if (m?.source === "auto") {
+      ramp = m.kind === "accel" || m.kind === "rit";
+      if (!ramp) level = m.bpm;
+    }
+    return {before, bpm:ramp ? bar.local_bpm : level,
+      at:m?.source === "auto" ? bar.beat_times[m.beat-1] : bar.start_sec};
+  });
+}
+
 export function beatBpm(bar:BarData, sec:number, factor=60) {
   let k=0;
   while (k+1<bar.beat_times.length && bar.beat_times[k+1]<=sec) k++;
@@ -62,7 +82,7 @@ export function TempoEditor({bar,commit,saving,factor}:{
 }) {
   const [kind,setKind] = useState<Choice>(bar.tempo_edit?.kind??"auto");
   const [beat,setBeat] = useState(bar.tempo_edit?.beat??bar.tempo_mark?.beat??1);
-  const [value,setValue] = useState(String(bar.tempo_edit?.bpm??""));
+  const [value,setValue] = useState(bar.tempo_edit?.bpm ? String(round(bar.tempo_edit.bpm)) : "");
   const mark=bar.tempo_mark;
   const manual=kind!=="auto" && kind!=="hide", ramp=kind==="rit" || kind==="accel";
   const bpm=manual && value!=="" ? Number(value) : null;
@@ -72,7 +92,7 @@ export function TempoEditor({bar,commit,saving,factor}:{
   const changed = JSON.stringify(edit)!==JSON.stringify(bar.tempo_edit??null);
   return <details className="rounded-xl border border-sky-900 bg-slate-950 text-slate-200 text-sm p-2">
     <summary className="cursor-pointer py-2 text-sky-200">變速標記 · {bar.tempo_edit?names[bar.tempo_edit.kind]:mark?
-      (mark.source==="review"?"待覆核 · ":"")+names[mark.kind]+" "+mark.bpm+" BPM":"自動偵測"}</summary>
+      (mark.source==="review"?"待覆核 · ":"")+names[mark.kind]+" "+round(mark.bpm)+" BPM":"自動偵測"}</summary>
     <fieldset disabled={saving} className="flex flex-wrap items-center gap-2 mt-1">
       <select className="tool min-h-11" aria-label="變速類型" value={kind} onChange={e=>setKind(e.target.value as Choice)}>
         <option value="auto">還原自動偵測</option><option value="step">變速</option>
@@ -84,8 +104,8 @@ export function TempoEditor({bar,commit,saving,factor}:{
           {bar.beat_times.map((_,k)=><option key={k} value={k+1}>第 {k+1} 拍</option>)}
         </select>
         <label>{ramp?"末拍":"該拍"} BPM <input className="w-24 min-h-11 bg-slate-800 rounded px-2"
-          aria-label="目標 BPM" type="number" inputMode="decimal" min="20" max="400" step="0.1"
-          value={value} placeholder={ramp?"必填":"原拍距"} onChange={e=>setValue(e.target.value)}/></label>
+          aria-label="目標 BPM" type="number" inputMode="numeric" min="20" max="400" step="1"
+          value={value} placeholder={ramp?"必填":"原拍距"} onChange={e=>setValue(e.target.value === "" ? "" : String(round(Number(e.target.value))))}/></label>
       </>}
       <button type="button" className="tool min-h-11" disabled={!valid || !changed} onClick={()=>commit({...bar,tempo_edit:edit})}>套用變速至草稿</button>
     </fieldset>

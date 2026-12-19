@@ -23,7 +23,7 @@ from app.models.score import (
     VoiceCode,
 )
 from app.pipeline import event_trace as trace
-from app.pipeline.strike_grid import repair_phase, repeated_strokes
+from app.pipeline.strike_grid import repair_phase, repeated_strokes, stabilize_beats
 from app.pipeline.articulation import paired_toms, hat_details, recover_hat_runs
 from app.pipeline.diagnostics import review_risks
 from app.pipeline.recovery import recover_masked_hits
@@ -3236,6 +3236,7 @@ def transcribe_drums(
     _phase_align_grid(bar_frames, kick_times + [h.time_sec for h in snare_hits if h.voice in ("SD", "SR")])
 
     repair_phase(bar_frames, all_hits, ev, ev_mix)
+    stabilize_beats(bar_frames, ev, mix_audio)
 
     # 3. Toms
     tom_hits = _fuse_tom_hits(

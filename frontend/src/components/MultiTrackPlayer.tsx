@@ -21,7 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { customMixUrl, INSTRUMENT_TRACKS, mediaUrl, type InstrumentTrack, type MediaTrack, type MixEntry } from "../api/client";
-import { TempoCue, beatBpm } from "./Tempo";
+import { TempoCue, beatBpm, displayTempos } from "./Tempo";
 import { findBarIndexAt, playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
 import type { DrumKitOption, LoopRange, ScoreDocument } from "../types/score";
 
@@ -2097,11 +2097,13 @@ export function MultiTrackPlayer({
     : loopPendingStart !== null
       ? `${loopPendingStart}–?`
       : null;
+  const tempos = useMemo(() => displayTempos(score.bars, score.meta.primary_bpm),
+    [score.bars, score.meta.primary_bpm]);
   const actualBpm=usePlaybackSelector(sec=>{
     const i=findBarIndexAt(score.bars,sec);
-    const b=score.bars[i<0 ? (sec < score.bars[0]?.start_sec ? 0 : score.bars.length-1) : i];
-    const bpm=b ? beatBpm(b,sec,240/Number(score.meta.time_signature.split("/")[1])) : score.meta.primary_bpm;
-    return Math.round(bpm*playbackRate*10)/10;
+    const tempo=tempos[i<0 ? (sec < score.bars[0]?.start_sec ? 0 : tempos.length-1) : i];
+    const bpm=tempo ? (sec < tempo.at && i > 0 ? tempo.before : tempo.bpm) : score.meta.primary_bpm;
+    return Math.round(bpm * playbackRate);
   });
   const rateLabel = `${Number(playbackRate.toFixed(2))}x`;
 

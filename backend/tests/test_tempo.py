@@ -108,3 +108,64 @@ def test_half_pulse_tracker_switch_keeps_the_bar_numbers():
 def test_short_eighth_note_tracking_burst_does_not_disable_repair():
     t = np.cumsum([.58]*80+[.29]*9+[.58]*8)
     assert not _has_sustained_tempo_change(t,.58)
+
+
+def test_review_does_not_swallow_change_or_invent_a_return():
+    d = song([120]*4 + [145]*6 + [120]*3)
+    d.bars[4].is_tacet = True
+    refresh(d)
+    assert d.bars[4].tempo_mark.source == "review"
+    assert d.bars[5].tempo_mark.source == "auto"
+    assert d.bars[10].tempo_mark.kind == "return"
+    d = song([120]*4 + [160] + [120]*4)
+    assert d.bars[4].tempo_mark.source == "review"
+    assert all(b.tempo_mark is None for b in d.bars[5:])
+
+
+def test_short_break_vs_tracker_switch_and_return():
+    for bpm in (108, 135):
+        d = song([120]*4 + [bpm]*2 + [120]*4)
+        assert d.bars[4].tempo_mark.source == "auto"
+        assert d.bars[6].tempo_mark.kind == "return"
+    d = song([120]*4 + [80]*2 + [120]*4)
+    assert d.bars[4].tempo_mark.source == "review"
+    d = song([120]*4 + [80]*5 + [120]*4)
+    assert d.bars[4].tempo_mark.source == "auto"
+    assert d.bars[9].tempo_mark.kind == "return"
+
+
+def test_integer_labels_preserve_fractional_clock():
+    from app.pipeline.tempo import label
+    d = song([117, 120.5, 120.5, 120.5, 120.5])
+    assert label(d.bars[0].tempo_mark) == "BPM 121"
+    assert d.beats[5].time_sec - d.beats[4].time_sec == pytest.approx(60/120.5)
+    assert "120.5 BPM" not in render_score_html(d)
+
+
+@pytest.mark.parametrize("mode", ["agree", "silence", "disagree", "manual", "tacet", "no_drum"])
+def test_compensated_jitter_needs_two_attacks(tmp_path, mode):
+    import soundfile as sf
+    from app.pipeline.stage3_transcribe import _Evidence
+    from app.pipeline.strike_grid import stabilize_beats
+
+    frames = [b.model_dump() for b in song([120]*5).bars]
+    original = frames[2]["beat_times"][1]
+    frames[2]["beat_times"][1] += .03
+    if mode == "manual":
+        frames[2]["tempo_edit"] = {"kind": "step"}
+    if mode == "tacet":
+        frames[2]["is_tacet"] = True
+    mix = tmp_path / "mix.wav"
+    y = np.zeros(120000)
+    pos = round((original + (.03 if mode == "disagree" else 0))*12000)
+    if mode != "silence":
+        y[pos:pos+120] = .7
+    sf.write(mix, y, 12000)
+    act = np.zeros((1000,5))
+    if mode != "no_drum":
+        act[round(original*100),0] = .9
+    expected = deepcopy(frames)
+    if mode == "agree":
+        expected[2]["beat_times"][1] = original
+    stabilize_beats(frames, _Evidence(act), mix)
+    assert frames == expected
