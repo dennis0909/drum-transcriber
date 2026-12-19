@@ -383,6 +383,7 @@ export function App() {
   const [synthRev, setSynthRev] = useState(0);
   const [drumKits, setDrumKits] = useState<DrumKitOption[]>(FALLBACK_DRUM_KITS);
   const [switchingKit, setSwitchingKit] = useState(false);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [drumJob, setDrumJob] = useState<JobState | null>(null);
   const [stemsJob, setStemsJob] = useState<JobState | null>(null);
@@ -513,7 +514,7 @@ export function App() {
   );
 
   useEffect(() => {
-    void refreshLibrary();
+    void refreshLibrary().catch(e => setLibraryError(errMsg(e, "無法讀取曲庫。")));
     void fetchDrumKits()
       .then((kits) => {
         if (kits.length > 0) setDrumKits(kits);
@@ -1031,6 +1032,18 @@ export function App() {
       onSaveAll={handleSaveAll}
     />
   );
+
+  if (libraryError && !score) {
+    return (
+      <main className="min-h-[100dvh] flex flex-col items-center justify-center gap-4 p-6 bg-[#0b1120] text-slate-100">
+        <h1 className="text-lg font-bold">暫時無法讀取曲庫</h1>
+        <p role="alert" className="max-w-md text-center">{libraryError}</p>
+        <button type="button" className="tool min-h-11" onClick={() => window.location.reload()}>
+          重新連線
+        </button>
+      </main>
+    );
+  }
 
   return (
     <div className="h-[100dvh] w-screen overflow-hidden flex bg-[#0b1120] text-slate-100">

@@ -1,6 +1,7 @@
 backend/.venv/
 data/
-model_cache/
+/model_cache
+/experiments
 frontend/node_modules/
 frontend/dist/
 __pycache__/

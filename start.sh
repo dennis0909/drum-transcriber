@@ -27,7 +27,14 @@ if [[ ! -f "$FRONTEND_DIR/dist/index.html" ]]; then
   npm run build
 fi
 
-if curl -fsS "http://127.0.0.1:8000/api/health" >/dev/null 2>&1; then
+# The UI can offer reconnect even when the library volume is unavailable.
+drumforge_responds() {
+  local reply
+  reply="$(curl -sS --noproxy '*' --max-time 3 http://127.0.0.1:8000/api/health 2>/dev/null)" || return 1
+  [[ "$reply" == *'"status":"ok"'* || "$reply" == *'"code":"storage_offline"'* ]]
+}
+
+if drumforge_responds; then
   echo "偵測到 DrumForge AI 服務已在執行，正在開啟瀏覽器..."
   open "http://127.0.0.1:8000"
   exit 0
@@ -40,7 +47,7 @@ SERVER_PID=$!
 trap 'kill $SERVER_PID 2>/dev/null || true' EXIT INT TERM
 
 for _ in $(seq 1 40); do
-  if curl -fsS "http://127.0.0.1:8000/api/health" >/dev/null 2>&1; then
+  if drumforge_responds; then
     echo "服務就緒，正在開啟瀏覽器..."
     open "http://127.0.0.1:8000"
     break

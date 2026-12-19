@@ -7,6 +7,37 @@
 - `data/projects/` 含曲庫、音檔、`score.json`、歷版 `.score-editions/` 和匯出檔。更新前備份，更新後核對檔案與播放清單。私人音檔、鼓譜留在本機。
 - 測試時將 `DRUM_PROJECTS_DIR` 和 `DRUM_DATA_DIR` 分別指向隔離曲庫和暫存資料目錄。服務啟動會恢復未完成任務，重啟前查 [任務佇列](http://127.0.0.1:8000/api/jobs)。
 
+## 外接 SSD 與發布
+
+- 正式機在內接的 `data/ssd.json` 記錄磁碟掛載點、儲存根目錄與卷宗識別碼。保留 `data/projects`、`data/benchmarks`、`data/closed_loop`、`model_cache`、`experiments` 五條連結。離線時 API 回 503，接回原磁碟後重新連線。不要用空目錄替代斷掉的連結。
+- `datasets/` 永久保存配對音訊、標註、資料庫和分組，`backups/` 保存發布前的完整曲庫與 SHA-256。兩者不可當作暫存清理。同碟複製只能防止誤改，硬碟故障仍需另一份異地備份。`work/` 放實驗，`staging/` 放隔離曲庫。確認是否仍有唯一成果或待回復版本後再清理。
+- 從正式 repo 的 `backend/` 執行下列命令。只有首次建立設定時才需要 `.venv/bin/python -m tools.ssd_release bind --root "$SSD"`，其中 `SSD` 指向外接 APFS 上已存在的儲存根目錄。
+
+```sh
+PY=.venv/bin/python
+SSD=$("$PY" -c 'import json;print(json.load(open("../data/ssd.json"))["root"])')
+"$PY" -m tools.ssd_release backup
+STAGE=$("$PY" -m tools.ssd_release stage)
+# 測試程序單獨設定 DRUM_PROJECTS_DIR="$STAGE/projects" 和 DRUM_DATA_DIR="$STAGE/jobs"
+# 逐曲驗收後封存校驗值。verify 只檢查結構與檔案，準確度須另驗。
+"$PY" -m tools.ssd_release verify --stage "$STAGE"
+# 確認任務閒置並停止正式服務，保留上述變數，再執行發布
+"$PY" -m tools.ssd_release publish --stage "$STAGE"
+```
+
+發布前自動備份，正式曲庫有異動時停止。交換兩個實體目錄，原連結保持不變，舊版留在該次 staging。交換後檢查失敗會嘗試換回。重啟後核對 API 與曲庫。要重建配對資料時使用新的空目錄，原始資料只供本機評測。
+
+```sh
+DB="$SSD/datasets/mdb-drums"
+RUN=$(mktemp -d "$SSD/work/eval-XXXXXXXX")
+# 只有資料遺失時才執行重建，SPLIT 指向保存的 23 組配對 CSV
+# "$PY" -m tools.restore_mdb "$SSD/datasets/new-mdb" "$SPLIT"
+# 只在工作副本寫快取。沒有預先計算的分軌時，評測器會自行重建。
+if [ -d "$DB/takes" ]; then cp -cRp "$DB/takes" "$RUN/takes"; fi
+"$PY" -m tools.paired_eval --dataset "$DB" --takes "$RUN/takes" \
+  --output "$RUN/results" --data-dir ../data
+```
+
 ## 定位問題
 
 | 情境 | 先看哪裡 |

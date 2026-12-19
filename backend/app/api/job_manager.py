@@ -30,14 +30,26 @@ from app.pipeline.orchestrator import (
     run_full_pipeline,
 )
 from app.pipeline.stage0_ingest import ingest_audio_url
+from app.storage import StorageUnavailable, check_path, check_storage
 
 logger = logging.getLogger(__name__)
 
 
-def get_projects_root() -> Path:
+def storage_ready() -> Path:
     override = os.environ.get("DRUM_PROJECTS_DIR")
     root = Path(override) if override else DATA_PROJECTS_DIR
-    root.mkdir(parents=True, exist_ok=True)
+    check_storage(DATA_PROJECTS_DIR.parent.parent, root)
+    if os.environ.get("DRUM_DATA_DIR"):
+        check_path(Path(os.environ["DRUM_DATA_DIR"]))
+    return root
+
+
+def get_projects_root() -> Path:
+    root = storage_ready()
+    if not root.is_dir():
+        if root.is_symlink() or (root == DATA_PROJECTS_DIR and (root.parent / "ssd.json").exists()):
+            raise StorageUnavailable()
+        root.mkdir(parents=True, exist_ok=True)
     return root
 
 
@@ -45,6 +57,7 @@ def get_data_dir() -> Path:
     """Directory holding the job queue and the heavy-work lock (DRUM_DATA_DIR overrides; default <repo>/data)."""
     override = os.environ.get("DRUM_DATA_DIR")
     root = Path(override) if override else DATA_PROJECTS_DIR.parent
+    check_path(root)
     root.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -267,6 +280,7 @@ class JobManager:
             lock.acquire()
             self._update(job_id, waiting_for_lock=False, message="輪到這首了，開始分析...")
         try:
+            storage_ready()
             yield
         finally:
             lock.release()
