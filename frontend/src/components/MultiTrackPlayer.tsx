@@ -1,3 +1,4 @@
+import {offline} from "../offline/storage";
 import { useBackgroundPlayback } from "../hooks/useBackgroundPlayback";
 import { createClickBus } from "./clickBus";
 import { playClockTrack } from "./clockTrack";
@@ -2088,7 +2089,7 @@ export function MultiTrackPlayer({
       playModeRef.current = "custom";
       setPlayMode("custom");
       // Slow streaming without Click uses the rendered mix.
-      if (!webAudioRef.current && isSlowRate(playbackRateRef.current)) return;
+      if (!offline && !webAudioRef.current && isSlowRate(playbackRateRef.current)) return;
       singleAudioRef.current?.pause();
       loadedSrcRef.current = "";
       webAudioRef.current = true;
@@ -2618,7 +2619,7 @@ export function MultiTrackPlayer({
       </div>
     ) : null;
 
-  const instrumentsBanner = !instrumentsReady ? (
+  const instrumentsBanner = !offline && !instrumentsReady ? (
     <div className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-2.5">
       <span className="text-[11px] text-slate-400 leading-snug">吉他、貝斯、人聲、鋼琴還沒分離（每首約 40 秒，分一次就好）。</span>
       <button

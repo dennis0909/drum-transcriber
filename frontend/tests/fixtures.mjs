@@ -7,7 +7,7 @@ export const index = () => json('index')
 export const score = id => json(id + '/score')
 
 // Synthetic mono PCM with distinct downbeat markers. Serve only through Playwright.
-function wave(id) {
+export function wave(id) {
   const sr = 8000
   const doc = score(id)
   const n = Math.ceil(doc.meta.duration_sec * sr)

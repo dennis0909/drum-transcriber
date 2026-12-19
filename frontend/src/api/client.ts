@@ -1,3 +1,4 @@
+import {offline,entries,offlineLibrary,savedPack,savedUrl} from "../offline/storage";
 import {
   getDemoCustomMixUrl,
   getDemoMediaUrl,
@@ -113,6 +114,7 @@ function demoUnsupportedError(): Error {
 }
 
 async function jsonFetch<T>(url: string, init?: RequestInit, inspect?: (headers: Headers) => void): Promise<T> {
+  if(offline) throw Error("請回到線上曲庫操作。");
   const res = await fetch(url, init);
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
@@ -129,6 +131,7 @@ async function jsonFetch<T>(url: string, init?: RequestInit, inspect?: (headers:
 }
 
 export async function fetchSongs(): Promise<SongSummary[]> {
+  if(offline) return (await entries()).map(e=>e.song);
   if (DEMO_MODE) {
     const { songs, library } = await ensureDemoIndex();
     return orderedDemoSongs(songs, library.song_order);
@@ -137,6 +140,7 @@ export async function fetchSongs(): Promise<SongSummary[]> {
 }
 
 export async function fetchLibrary(): Promise<LibraryState> {
+  if(offline) return offlineLibrary();
   if (DEMO_MODE) {
     const { library } = await ensureDemoIndex();
     return { ...library, playlists: [...library.playlists], song_order: [...library.song_order] };
@@ -231,6 +235,7 @@ export async function deletePlaylist(playlistId: string): Promise<{ deleted: str
 }
 
 export async function fetchDrumKits(): Promise<DrumKitOption[]> {
+  if(offline) return [];
   if (DEMO_MODE) return DEMO_DRUM_KITS;
   return jsonFetch<DrumKitOption[]>("/api/songs/drum-kits");
 }
@@ -238,6 +243,7 @@ export async function fetchDrumKits(): Promise<DrumKitOption[]> {
 // Bind preconditions to the actual snapshot. A late GET must never
 // silently upgrade the version used by a different editor.
 const versions = new WeakMap<object, string>();
+export const scoreVersion = (doc:ScoreDocument)=>versions.get(doc);
 const failedExports = new WeakSet<ScoreDocument>();
 export const exportFailed = (doc: ScoreDocument) => failedExports.has(doc);
 export function checkSystems(doc: ScoreDocument, systems: RenderSystemsPayload, requireRevision=false) {
@@ -324,6 +330,7 @@ export async function switchSongDrumKit(songId: string, drumKit: string, base: S
 }
 
 export async function fetchScore(songId: string): Promise<ScoreDocument> {
+  if(offline) return savedPack(songId).score;
   if (DEMO_MODE) {
     let sc = demoCache.scores.get(songId);
     if (!sc) {
@@ -366,6 +373,7 @@ export async function saveScore(songId: string, score: ScoreDocument, base: Scor
 export type ScoreLayout = "bars" | "two" | "bar" | "half";
 
 export async function fetchRenderSystems(songId: string, layout: ScoreLayout = "bars"): Promise<RenderSystemsPayload> {
+  if(offline) return savedPack(songId).layouts[layout];
   if (DEMO_MODE) {
     const cacheKey = `${songId}:${layout}`;
     const existing = demoCache.systems.get(cacheKey);
@@ -386,6 +394,7 @@ export async function fetchRenderSystems(songId: string, layout: ScoreLayout = "
 }
 
 export async function fetchWaveform(songId: string): Promise<WaveformData> {
+  if(offline) return savedPack(songId).waveform;
   if (DEMO_MODE) {
     const existing = demoCache.waveforms.get(songId);
     if (existing) return existing;
@@ -488,7 +497,8 @@ export function stemFileUrl(songId: string, key: string): string {
   return `/api/songs/${encodeURIComponent(songId)}/stems-files/${encodeURIComponent(key)}`;
 }
 
-export function fetchInstruments(songId: string): Promise<{ available: boolean }> {
+export async function fetchInstruments(songId: string): Promise<{ available: boolean }> {
+  if(offline) return {available:savedPack(songId).instruments};
   if (DEMO_MODE) return Promise.resolve({ available: true });
   return jsonFetch<{ available: boolean }>(`/api/songs/${encodeURIComponent(songId)}/instruments`);
 }
@@ -534,6 +544,7 @@ export const INSTRUMENT_TRACKS = ["guitar", "bass", "vocals", "piano", "other"] 
 export type InstrumentTrack = (typeof INSTRUMENT_TRACKS)[number];
 
 export function mediaUrl(songId: string, track: MediaTrack, rev = 0): string {
+  if(offline) return savedUrl(songId,track);
   if (DEMO_MODE) return getDemoMediaUrl(songId, track, rev);
   const base = `/api/songs/${encodeURIComponent(songId)}/media/${track}`;
   return rev > 0 ? `${base}?v=${rev}` : base;

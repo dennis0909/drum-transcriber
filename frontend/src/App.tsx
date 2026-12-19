@@ -1,3 +1,5 @@
+import {offline,prepare} from "./offline/storage";
+import {Downloads,DownloadButton} from "./offline/Downloads";
 import {StagePanel} from "./stage/StagePanel";
 import { decision, needsCheck, reviewId } from "./components/review";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -27,6 +29,7 @@ import {
 } from "lucide-react";
 import {
   DEMO_MODE,
+  scoreVersion,
   createPlaylist,
   deletePlaylist,
   deleteSong,
@@ -457,6 +460,7 @@ export function App() {
       setStemsDialogOpen(false);
       setShowIngest(false);
       try {
+        if(offline) await prepare(songId);
         const [sc, sys] = await Promise.all([
           fetchScore(songId),
           fetchRenderSystems(songId, scoreLayoutRef.current),
@@ -752,7 +756,7 @@ export function App() {
 
   const openEditor = useCallback(
     (barNum: number) => {
-      if (writing.current && !pendingSave.current) return;
+      if (offline || (writing.current && !pendingSave.current)) return;
       setEditingBarNum(barNum);
       setFocusedBar(barNum);
       setScrollRequest((prev) => ({ bar: barNum, seq: (prev?.seq ?? 0) + 1 }));
@@ -1041,13 +1045,15 @@ export function App() {
         <button type="button" className="tool min-h-11" onClick={() => window.location.reload()}>
           重新連線
         </button>
+        {!DEMO_MODE && <a href={offline?"/":"/offline/"}>{offline?"回線上曲庫":"開啟離線練習"}</a>}
       </main>
     );
   }
 
   return (
+    <Downloads playlists={playlists} activeId={selectedId} version={score && scoreVersion(score)} dirty={!!dirtyCount || savingBars || switchingKit || refreshNeeded}>
     <div className="h-[100dvh] w-screen overflow-hidden flex bg-[#0b1120] text-slate-100">
-      <SongLibrary
+      {!offline && <SongLibrary
         songs={songs}
         playlists={playlists}
         activePlaylistId={activePlaylistId}
@@ -1068,10 +1074,28 @@ export function App() {
           if (!DEMO_MODE) openIngest();
         }}
         onDelete={(id, title) => void handleDeleteSong(id, title)}
-      />
+      />}
 
       <main className="flex-1 min-w-0 h-full flex flex-col relative">
-        {isMobileUI && (
+        {offline && <div className="flex flex-wrap items-center gap-2 px-3 pt-2 text-sm bg-slate-900">
+          <strong className="text-emerald-300">離線練習</strong>
+          {!!playlists.length && <select className="tool min-h-11 max-w-full" aria-label="離線清單" value={activePlaylistId??""}
+            onChange={e=>{
+              const id=e.target.value;
+              setActivePlaylistId(id||null);
+              const first=playlists.find(p=>p.id===id)?.song_ids[0];
+              if(first) void handleSelectSong(first);
+            }}>
+            <option value="">所有下載</option>
+            {playlists.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>}
+          {songs.length ? <select className="tool min-h-11 min-w-0 basis-48 grow max-w-full" aria-label="離線曲目" value={selectedId??""}
+            onChange={e=>void handleSelectSong(e.target.value)}>
+            {activeQueueIds.map(id=><option key={id} value={id}>{songs.find(s=>s.id===id)?.title}</option>)}
+          </select> : <span>此瀏覽器尚無下載。請先回線上曲庫下載。</span>}
+          {!songs.length && <a className="tool min-h-11" href="/">線上曲庫</a>}
+        </div>}
+        {!offline && isMobileUI && (
           <div className="shrink-0 z-30 bg-[#0d1526]/95 backdrop-blur-md border-b border-slate-800 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 flex items-center justify-between gap-2">
             <button
               type="button"
@@ -1128,7 +1152,7 @@ export function App() {
         )}
 
         <div data-viewport className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
-          {!DEMO_MODE && <div hidden={!showIngest && !!selectedId} >
+          {!offline && !DEMO_MODE && <div hidden={!showIngest && !!selectedId} >
             <IngestPanel
               onSongDone={(job) => {
                 notify(`《${job.title}》鼓譜分析完成！`);
@@ -1148,7 +1172,13 @@ export function App() {
             <div className={(practiceOnly?"practice-only ":"")+(isMobileUI ? "w-full px-3 pt-3 pb-6 space-y-3" : "max-w-7xl mx-auto px-5 py-4 space-y-3")}>
               <div className="flex items-center gap-2 flex-wrap">
                 <button className="tool" aria-pressed={practiceOnly} onClick={()=>setPracticeOnly(v=>!v)}>{practiceOnly?"顯示工具":"專注練習"}</button>
-                <button className="tool" disabled={savingBars || switchingKit} onClick={()=>setStage(true)}>演出清單</button>
+                {offline && <><DownloadButton/><a className="tool min-h-11" href="/">線上曲庫</a></>}
+                {!offline && <button className="tool" disabled={savingBars || switchingKit} onClick={()=>setStage(true)}>演出清單</button>}
+                {!offline && !DEMO_MODE && <>
+                  {!dirtyCount && !refreshNeeded && <DownloadButton song={songs.find(s=>s.id===selectedId)}/>}
+                  <DownloadButton/>
+
+                </>}
                 {!DEMO_MODE && edition && availableEditions(score).length>1 && (
                   <label className="flex items-center gap-2 text-sm">
                     {changingEdition ? "切換中…" : "鼓譜版本"}
@@ -1230,7 +1260,7 @@ export function App() {
                       儲存 {dirtyCount} 個修改
                     </button>
                   )}
-                  {!DEMO_MODE ? (
+                  {offline ? null : !DEMO_MODE ? (
                     <>
                       <DrumTrackControl
                         attachedLabel={score.meta.models_used.drum_source}
@@ -1288,7 +1318,7 @@ export function App() {
                 }}
               />
 
-              {inspecting && needsCheck(inspecting) && <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-800 bg-amber-950/30 px-3 py-2 text-xs text-amber-100">
+              {!offline && inspecting && needsCheck(inspecting) && <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-800 bg-amber-950/30 px-3 py-2 text-xs text-amber-100">
                 <strong>第 {inspecting.bar} 節</strong>
                 {inspecting.review_reason || "非休止空節，請確認是否停拍"}
                 {decision(selectedId, inspecting) ? <>
@@ -1321,7 +1351,7 @@ export function App() {
                 onEditBar={openEditor}
               />
 
-              {!isMobileUI && (
+              {!offline && !isMobileUI && (
                 <p className="text-[11px] text-slate-500 pb-2">
                   快捷鍵：Space 播放/暫停 · A/B 循環起點/終點 · ←/→ 上/下一小節 · J/K 下/上一個待覆核 · L 循環小節 · E 編輯 · Shift+點擊延伸循環 · Esc 關閉
                 </p>
@@ -1342,7 +1372,7 @@ export function App() {
             songId={selectedId}
             score={score}
             synthRev={synthRev}
-            drumKits={drumKits}
+            drumKits={offline?[]:drumKits}
             activeDrumKit={score.meta.drum_kit || "black_pearl"}
             switchingKit={switchingKit || savingBars || refreshNeeded}
             onSwitchDrumKit={(kitId) => void handleSwitchDrumKit(kitId)}
@@ -1392,6 +1422,7 @@ export function App() {
         </div>
       )}
     </div>
+    </Downloads>
   );
 }
 

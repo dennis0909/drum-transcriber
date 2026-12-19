@@ -1,3 +1,4 @@
+import {offline} from "../offline/storage";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Edit3, Eye, Gauge, Play, Repeat, ZoomIn, ZoomOut } from "lucide-react";
 import { findBarIndexAt, playbackClock, usePlaybackSelector } from "../hooks/playbackClock";
@@ -164,7 +165,7 @@ const SystemOverlay = memo(function SystemOverlay({
                     <Repeat className="w-3 h-3" />
                   </button>
                 )}
-                {barObj && (
+                {!offline && barObj && (
                   <button
                     type="button"
                     onClick={(e) => {
@@ -361,7 +362,7 @@ export function DrumScoreView({
               <Repeat className="w-3 h-3" />
               0.6x
             </button>
-            {stripBar && (
+            {!offline && stripBar && (
               <button
                 type="button"
                 onClick={() => onEditBar(stripBar.bar)}

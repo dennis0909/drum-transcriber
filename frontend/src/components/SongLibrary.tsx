@@ -1,3 +1,4 @@
+import {DownloadButton} from "../offline/Downloads";
 import { useEffect, useState } from "react";
 import {
   ArrowDown,
@@ -189,6 +190,10 @@ export function SongLibrary({
         )}
       </div>
 
+      {!demoMode && <div className="flex flex-wrap items-center gap-1 px-2">
+        <DownloadButton/>
+        {activePlaylist && !!displayedSongs.length && <DownloadButton list={displayedSongs}/>}
+      </div>}
       {!demoMode && (
         <div className="p-3 border-b border-slate-800/80">
           <button
@@ -634,6 +639,7 @@ export function SongLibrary({
                   )}
                 </div>
 
+                {!demoMode && !reorderMode && <DownloadButton song={song}/>}
                 {assigningThis && (
                   <div
                     onClick={(e) => e.stopPropagation()}
