@@ -56,6 +56,7 @@ def recover_masked_hits(bars, audio, sub, mid, ev, mix, sr):
             return sum(any(e.v in FAMILIES[3] for e in slot) for slot in slots)
         if hats(bar.grid_16[2::4]) >= 3 and hats(bar.grid_16[::4]) <= 1:
             offbeat.add(bar.bar)
+    open_hats = sorted(t for _, t, slot in slots if any(e.v == "HO" for e in slot))
     last = [-1.] * 4
     for bar, t, slot in slots:
         j = round(t * sr / round(sr * .005))
@@ -105,6 +106,10 @@ def recover_masked_hits(bars, audio, sub, mid, ev, mix, sr):
                 if _near(tom_run, t-.20, .105) or _near(tom_run, t+.20, .105):
                     add(2, "FT", "repeated_unison")
         if bar.bar not in offbeat and "HF" not in voices and not voices & CYMBALS:
+            # A preceding open hat can keep both detectors active through the
+            # next sixteenth. Require a fresh attack before adding a stick hit.
+            if _near(open_hats, t - .10, .06) and rise(3) < 3:
+                continue
             hh, original = ev.at(t, "HH", .04), mix.at(t, "HH", .04)
             if ((hh >= .27 and original >= .22 and peaks[3] > -44 and rise(3) > 1)
                     or (hh > .48 and peaks[3] > -62 and (original > .24 or rise(3) > 6))

@@ -24,7 +24,7 @@ from app.models.score import (
 )
 from app.pipeline import event_trace as trace
 from app.pipeline.strike_grid import repair_phase, repeated_strokes
-from app.pipeline.articulation import paired_toms, hat_details
+from app.pipeline.articulation import paired_toms, hat_details, recover_hat_runs
 from app.pipeline.diagnostics import review_risks
 from app.pipeline.recovery import recover_masked_hits
 from app.pipeline.nuance import refine_articulations
@@ -3304,6 +3304,7 @@ def transcribe_drums(
         sr=SR_ANALYSIS,
     )
     _smooth_cymbal_consistency(bars, audio, bar_is_offbeat=bar_is_offbeat, sr=SR_ANALYSIS)
+    recover_hat_runs(bars, audio["hh"], SR_ANALYSIS, ev, ev_mix)
     _add_hihat_foot_closes(bars, bar_is_offbeat, ev)
     if trace.experimental("D03") or trace.experimental("D04"):
         _flag_contested_hits(bars, audio, raw_toms, y_toms_f, ev, SR_ANALYSIS)

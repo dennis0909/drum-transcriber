@@ -7,7 +7,7 @@ from scipy.signal import find_peaks
 
 from app.models.score import HitEvent, UPPER_VOICES
 from app.pipeline.nuance import _level, _mark
-from app.pipeline.recovery import _slots
+from app.pipeline.recovery import CYMBALS, _slots
 
 
 def _modes(y, sr, t):
@@ -148,3 +148,68 @@ def hat_details(bars, y, sr):
             e.v = "HS"
             e.confidence = min(e.confidence, 0.65)
             _mark(b, t, "HS", "半開鈸候選")
+
+
+def _hat_sixteenth_evidence(start, end, drum, mix, y, sr):
+    """Look for separate attacks on the first three straight sixteenths."""
+    step = (end - start) / 4
+    if not 0.076 <= step <= 0.180:
+        return None
+    grid = [start, start + step, start + 2 * step]
+    strength = [drum.at(t, "HH") for t in grid]
+    if min(strength) < 0.28:
+        return None
+    support = [mix.at(t, "HH") for t in grid]
+    if min(support) < 0.10 or max(support) < 0.30:
+        return None
+    peaks = [drum.peak_time(t, "HH") for t in grid]
+    for i, (left, right) in enumerate(zip(peaks, peaks[1:])):
+        if abs(right - left - step) > min(0.033, step / 3):
+            return None
+        valley = drum.at((left + right) / 2, "HH", 0.005)
+        if valley > 0.7 * min(strength[i : i + 2]):
+            return None
+    if min(_level(y, sr, t) for t in peaks) < -54:
+        return None
+    return peaks
+
+
+def recover_hat_runs(bars, y, sr, drum, mix):
+    """Recover quiet stick strokes before inferring pedal closes in open-hat grooves."""
+    if not drum.available or mix is None or not mix.available:
+        return
+    run = []
+
+    def finish():
+        if len(run) >= 3:
+            for bar, slots, peaks in run:
+                for slot, t in zip(slots[:2], peaks[:2]):
+                    if any(e.v == "HF" or e.v in CYMBALS for e in slot):
+                        continue
+                    if sum(e.v in UPPER_VOICES for e in slot) >= 2:
+                        continue
+                    slot.append(HitEvent(v="HH", vel=72, time_sec=round(t, 4), confidence=0.65))
+                    _mark(bar, t, "HH", "連續踩鈸手擊候選")
+        run.clear()
+
+    previous = None
+    for bar in bars:
+        if bar.is_tacet or bar.tuplets or bar.tempo_edit:
+            finish()
+            previous = None
+            continue
+        if previous is not None and abs(bar.start_sec - previous) > 0.001:
+            finish()
+        previous = bar.end_sec
+        times = [*bar.beat_times, bar.end_sec]
+        for beat, (left, right) in enumerate(zip(times, times[1:])):
+            slots = bar.grid_16[4 * beat : 4 * beat + 4]
+            if len(slots) != 4 or not any(e.v in ("HH", "HO", "HS") for e in slots[2]):
+                finish()
+                continue
+            peaks = _hat_sixteenth_evidence(left, right, drum, mix, y, sr)
+            if peaks is None:
+                finish()
+            else:
+                run.append((bar, slots, peaks))
+    finish()
