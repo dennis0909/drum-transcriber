@@ -1,4 +1,4 @@
-import {offline} from "../offline/storage";
+import {offline,pinned,watchConnection} from "../offline/storage";
 import { useBackgroundPlayback } from "../hooks/useBackgroundPlayback";
 import { createClickBus } from "./clickBus";
 import { playClockTrack } from "./clockTrack";
@@ -1163,6 +1163,26 @@ export function MultiTrackPlayer({
     loadSingleAudioUrl(presetTrackUrl("lr_split", songId, synthRev), 0, false);
   }, [songId]);
 
+  useEffect(()=>{
+    function syncLocal(){
+      if(!pinned(songId) || webAudioRef.current || countInActiveRef.current) return;
+      const mode=playModeRef.current;
+      const time=getCurrentClockSec();
+      const resume=isPlayingRef.current || intent.current;
+      if(mode==="custom"){
+        cancelMixReload();
+        if(resume) void startWebAudioAt(time,channelsRef.current);
+        else prepareClock(time);
+        return;
+      }
+      const url=presetTrackUrl(mode,songId,synthRevRef.current);
+      if(url!==loadedSrcRef.current) loadSingleAudioUrl(url,time,resume);
+    }
+    const unsubscribe=watchConnection(syncLocal);
+    window.addEventListener("df-media-ready",syncLocal);
+    return ()=>{unsubscribe();window.removeEventListener("df-media-ready",syncLocal)};
+  },[songId]);
+
   // Sync single-stream source & custom synth buffer when playMode or synthRev changes
   useEffect(() => {
     const revChanged = prevSynthRevRef.current !== synthRev;
@@ -2089,7 +2109,7 @@ export function MultiTrackPlayer({
       playModeRef.current = "custom";
       setPlayMode("custom");
       // Slow streaming without Click uses the rendered mix.
-      if (!offline && !webAudioRef.current && isSlowRate(playbackRateRef.current)) return;
+      if (!offline && !pinned(songId) && !webAudioRef.current && isSlowRate(playbackRateRef.current)) return;
       singleAudioRef.current?.pause();
       loadedSrcRef.current = "";
       webAudioRef.current = true;

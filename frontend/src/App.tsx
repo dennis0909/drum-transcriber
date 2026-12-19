@@ -1,8 +1,8 @@
-import {offline,prepare} from "./offline/storage";
+import {offline,prepare,entries,pinned,setRevision,setOffline,watchConnection,installShell} from "./offline/storage";
 import {Downloads,DownloadButton} from "./offline/Downloads";
 import {StagePanel} from "./stage/StagePanel";
 import { decision, needsCheck, reviewId } from "./components/review";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSyncExternalStore, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -344,6 +344,7 @@ function DrumTrackControl({
 }
 
 export function App() {
+  useSyncExternalStore(watchConnection,()=>offline);
   const { isMobileViewport, isMobileUI, layoutPref, setLayoutPref } = useDeviceMode();
   const [libraryOpen, setLibraryOpen] = useState(false);
 
@@ -460,13 +461,20 @@ export function App() {
       setStemsDialogOpen(false);
       setShowIngest(false);
       try {
-        if(offline) await prepare(songId);
+        if(offline) await prepare(songId,undefined,()=>ticket===session.current);
+        if(ticket!==session.current) return;
         const [sc, sys] = await Promise.all([
           fetchScore(songId),
           fetchRenderSystems(songId, scoreLayoutRef.current),
         ]);
         if (ticket !== session.current) return;
         checkSystems(sc, sys);
+        const tag=scoreVersion(sc);
+        if(!offline && tag && !DEMO_MODE){
+          await prepare(songId,tag,()=>ticket===session.current).catch(()=>undefined);
+          if(ticket!==session.current) return;
+        }
+        setRevision(songId,tag);
         setSelectedId(songId);
         setScore(sc);
         setSystemsPayload(sys);
@@ -501,29 +509,103 @@ export function App() {
   const refreshLibrary = useCallback(
     async (preferId?: string) => {
       const ticket = session.current;
+      const local=offline;
       const [list, lib] = await Promise.all([fetchSongs(), fetchLibrary().catch(() => ({ song_order: [], playlists: [] }))]);
-      if (ticket !== session.current || writing.current) return;
+      if (ticket !== session.current || writing.current || local!==offline) return;
+      setLibraryError(null);
+      setActivePlaylistId(id=>lib.playlists.some(p=>p.id===id)?id:null);
       setSongs(list);
       setPlaylists(lib.playlists);
       const target = preferId ?? selectedIdRef.current ?? list[0]?.id ?? null;
+      if(local && selectedIdRef.current && !list.some(s=>s.id===selectedIdRef.current) && dirtyRef.current){
+        notify("目前曲目未下載。已保留修譜草稿，請在恢復連線後儲存。","err");
+        return;
+      }
       if (target && list.some((s) => s.id === target)) {
-        if (target === selectedIdRef.current) setShowIngest(false);
+        if (target === selectedIdRef.current && (!local || pinned(target) || dirtyRef.current)) setShowIngest(false);
         else await loadSongDetails(target);
-      } else if (list.length === 0) {
+      } else if(!dirtyRef.current && list.length){
+        await loadSongDetails(list[0].id);
+      } else if (!dirtyRef.current && list.length === 0) {
         setSelectedId(null);
+        setScore(null);
         setShowIngest(true);
       }
     },
-    [loadSongDetails]
+    [loadSongDetails,notify]
   );
 
   useEffect(() => {
-    void refreshLibrary().catch(e => setLibraryError(errMsg(e, "無法讀取曲庫。")));
+    let closed=false, generation=0;
+    const abort=new AbortController();
+    function refresh(){
+      void refreshLibrary().catch(e=>{
+        if(!closed) setLibraryError(errMsg(e,"無法讀取曲庫。"));
+      });
+    }
+    async function disconnect(){
+      if(offline || DEMO_MODE) return;
+      const seq=++generation;
+      const copies=await entries().catch(()=>[]);
+      if(closed || seq!==generation || (!copies.length && navigator.onLine)) return;
+      setOffline(true);
+      setStage(false);
+      setStemsDialogOpen(false);
+      refresh();
+    }
+    async function reconnect(){
+      if(!navigator.onLine || DEMO_MODE) return;
+      if(!offline){generation++;return}
+      const seq=++generation;
+      try{
+        const response=await fetch("/api/songs",{cache:"no-store",signal:AbortSignal.timeout(5000)});
+        if(!response.ok || !Array.isArray(await response.json()) || seq!==generation || closed) return;
+        setOffline(false);
+        refresh();
+      }catch{ /* Keep the active download until the library responds. */ }
+    }
+    // Wi-Fi can stay up while the host Mac goes to sleep.
+    async function checkHost(){
+      if(offline) return reconnect();
+      if(DEMO_MODE || closed || document.hidden || !navigator.onLine) return;
+      const id=selectedIdRef.current;
+      if(!id || !pinned(id)) return;
+      const seq=generation;
+      try{
+        const res=await fetch("/api/health",{cache:"no-store",signal:AbortSignal.timeout(4000)});
+        if(res.status!==503) return;
+      }catch{ /* Probe failed, keep the matching local audio. */ }
+      if(!closed && seq===generation) void disconnect();
+    }
+    function copiesChanged(){ if(offline) refresh() }
+    window.addEventListener("offline",disconnect);
+    window.addEventListener("df-unreachable",disconnect);
+    window.addEventListener("df-copies",copiesChanged);
+    window.addEventListener("online",reconnect);
+    window.addEventListener("focus",checkHost);
+    const interval=window.setInterval(checkHost,15000);
+    // Upgrade the cached application for existing downloads without redownloading audio.
+    if(!DEMO_MODE && !offline){
+      void entries().then(rows=>{
+        if(!closed && rows.length) return installShell(abort.signal);
+      }).catch(()=>undefined);
+    }
+    refresh();
     void fetchDrumKits()
       .then((kits) => {
         if (kits.length > 0) setDrumKits(kits);
       })
       .catch(() => undefined);
+    return ()=>{
+      closed=true;
+      abort.abort();
+      clearInterval(interval);
+      window.removeEventListener("offline",disconnect);
+      window.removeEventListener("df-unreachable",disconnect);
+      window.removeEventListener("df-copies",copiesChanged);
+      window.removeEventListener("online",reconnect);
+      window.removeEventListener("focus",checkHost);
+    };
   }, []);
 
   useEffect(() => {
@@ -852,6 +934,7 @@ export function App() {
     setSavingBars(true);
     try {
       const saved = await request();
+      setRevision(selectedId,scoreVersion(saved));
       setScore(saved);
       if (editing) reconcile(saved, true);
       setSynthRev(r => r + 1);
@@ -966,7 +1049,9 @@ export function App() {
     setSwitchingKit(true);
     try {
       ++layoutSeq.current;
-      setScore(await switchSongDrumKit(selectedId, kitId, score));
+      const next=await switchSongDrumKit(selectedId, kitId, score);
+      setRevision(selectedId,scoreVersion(next));
+      setScore(next);
       setSynthRev((r) => r + 1);
       notify(`已切換為「${drumKits.find((k) => k.id === kitId)?.name ?? kitId}」鼓組音色`);
     } catch (err) {
@@ -1045,15 +1130,15 @@ export function App() {
         <button type="button" className="tool min-h-11" onClick={() => window.location.reload()}>
           重新連線
         </button>
-        {!DEMO_MODE && <a href={offline?"/":"/offline/"}>{offline?"回線上曲庫":"開啟離線練習"}</a>}
+
       </main>
     );
   }
 
   return (
-    <Downloads playlists={playlists} activeId={selectedId} version={score && scoreVersion(score)} dirty={!!dirtyCount || savingBars || switchingKit || refreshNeeded}>
+    <Downloads songs={songs} playlists={playlists} activeId={selectedId} version={score && scoreVersion(score)} dirty={!!dirtyCount || savingBars || switchingKit || refreshNeeded}>
     <div className="h-[100dvh] w-screen overflow-hidden flex bg-[#0b1120] text-slate-100">
-      {!offline && <SongLibrary
+      <SongLibrary
         songs={songs}
         playlists={playlists}
         activePlaylistId={activePlaylistId}
@@ -1074,28 +1159,13 @@ export function App() {
           if (!DEMO_MODE) openIngest();
         }}
         onDelete={(id, title) => void handleDeleteSong(id, title)}
-      />}
+      />
 
       <main className="flex-1 min-w-0 h-full flex flex-col relative">
-        {offline && <div className="flex flex-wrap items-center gap-2 px-3 pt-2 text-sm bg-slate-900">
-          <strong className="text-emerald-300">離線練習</strong>
-          {!!playlists.length && <select className="tool min-h-11 max-w-full" aria-label="離線清單" value={activePlaylistId??""}
-            onChange={e=>{
-              const id=e.target.value;
-              setActivePlaylistId(id||null);
-              const first=playlists.find(p=>p.id===id)?.song_ids[0];
-              if(first) void handleSelectSong(first);
-            }}>
-            <option value="">所有下載</option>
-            {playlists.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>}
-          {songs.length ? <select className="tool min-h-11 min-w-0 basis-48 grow max-w-full" aria-label="離線曲目" value={selectedId??""}
-            onChange={e=>void handleSelectSong(e.target.value)}>
-            {activeQueueIds.map(id=><option key={id} value={id}>{songs.find(s=>s.id===id)?.title}</option>)}
-          </select> : <span>此瀏覽器尚無下載。請先回線上曲庫下載。</span>}
-          {!songs.length && <a className="tool min-h-11" href="/">線上曲庫</a>}
+        {offline && <div role="status" className="bg-emerald-950 px-3 py-1 text-center text-xs text-emerald-200">
+          離線模式 · {songs.length?"僅顯示已下載曲目":"此瀏覽器尚無下載"}{dirtyCount?" · 草稿已保留，連線後可儲存":""}
         </div>}
-        {!offline && isMobileUI && (
+        {isMobileUI && (
           <div className="shrink-0 z-30 bg-[#0d1526]/95 backdrop-blur-md border-b border-slate-800 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 flex items-center justify-between gap-2">
             <button
               type="button"
@@ -1125,6 +1195,7 @@ export function App() {
               {!DEMO_MODE && (
                 <button
                   type="button"
+                  disabled={offline} title={offline?"新增歌曲需要連線":undefined}
                   onClick={() => showIngest ? setShowIngest(false) : openIngest()}
                   className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
                     showIngest ? "bg-slate-700 text-slate-100" : "bg-sky-500 text-slate-950 shadow shadow-sky-500/20"
@@ -1151,6 +1222,7 @@ export function App() {
           </div>
         )}
 
+        {offline && !selectedId && <p className="p-6 text-slate-300">連線後在曲庫選擇「離線下載」。下載完成後，這個頁面就能離線使用。</p>}
         <div data-viewport className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
           {!offline && !DEMO_MODE && <div hidden={!showIngest && !!selectedId} >
             <IngestPanel
@@ -1172,9 +1244,8 @@ export function App() {
             <div className={(practiceOnly?"practice-only ":"")+(isMobileUI ? "w-full px-3 pt-3 pb-6 space-y-3" : "max-w-7xl mx-auto px-5 py-4 space-y-3")}>
               <div className="flex items-center gap-2 flex-wrap">
                 <button className="tool" aria-pressed={practiceOnly} onClick={()=>setPracticeOnly(v=>!v)}>{practiceOnly?"顯示工具":"專注練習"}</button>
-                {offline && <><DownloadButton/><a className="tool min-h-11" href="/">線上曲庫</a></>}
-                {!offline && <button className="tool" disabled={savingBars || switchingKit} onClick={()=>setStage(true)}>演出清單</button>}
-                {!offline && !DEMO_MODE && <>
+                <button className="tool" title={offline?"編排演出清單需要連線":undefined} disabled={offline || savingBars || switchingKit} onClick={()=>setStage(true)}>演出清單</button>
+                {!DEMO_MODE && <>
                   {!dirtyCount && !refreshNeeded && <DownloadButton song={songs.find(s=>s.id===selectedId)}/>}
                   <DownloadButton/>
 
@@ -1252,7 +1323,7 @@ export function App() {
                   {dirtyCount > 0 && (
                     <button
                       type="button"
-                      disabled={savingBars || switchingKit}
+                      disabled={offline || savingBars || switchingKit}
                       onClick={() => void handleSaveAll()}
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                     >
@@ -1260,7 +1331,9 @@ export function App() {
                       儲存 {dirtyCount} 個修改
                     </button>
                   )}
-                  {offline ? null : !DEMO_MODE ? (
+                  {offline ? <><button className="tool" disabled title="需要連線">鼓軌</button>
+                    <button className="tool" disabled title="需要連線">PDF</button>
+                    <button className="tool" disabled title="需要連線">匯出</button></> : !DEMO_MODE ? (
                     <>
                       <DrumTrackControl
                         attachedLabel={score.meta.models_used.drum_source}

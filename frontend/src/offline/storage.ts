@@ -1,7 +1,16 @@
 import type {LibraryState, SongSummary, ScoreDocument, WaveformData, RenderSystemsPayload} from "../types/score";
 
-export const offline = globalThis.location?.pathname === "/offline/" && import.meta.env.VITE_DEMO_MODE !== "true";
-export type Entry = {song:SongSummary; bytes:number; version:string; saved:number};
+export let offline = import.meta.env.VITE_DEMO_MODE !== "true" && globalThis.navigator?.onLine === false;
+export function setOffline(value:boolean){
+  if(offline===value) return;
+  offline=value;
+  window.dispatchEvent(new Event("df-connectivity"));
+}
+export function watchConnection(listener:()=>void){
+  window.addEventListener("df-connectivity",listener);
+  return ()=>window.removeEventListener("df-connectivity",listener);
+}
+export type Entry = {position?:number; song:SongSummary; bytes:number; version:string; saved:number};
 interface Pack {
   score:ScoreDocument; waveform:WaveformData; layouts:Record<string,RenderSystemsPayload>;
   audio:Record<string,Blob>; instruments:boolean;
@@ -26,7 +35,9 @@ async function read<T>(store:string,id?:string):Promise<T> {
     req.onerror=()=>reject(req.error);
   });
 }
-export const entries=()=>read<Entry[]>("index");
+export async function entries(){
+  return (await read<Entry[]>("index")).sort((a,b)=>(a.position??Infinity)-(b.position??Infinity));
+}
 export async function offlineLibrary():Promise<LibraryState>{
   const songs=await entries();
   const ids=new Set(songs.map(e=>e.song.id));
@@ -70,7 +81,10 @@ async function write(id:string, data?:{entry:Entry;pack:Pack;lists:LibraryState[
     } catch(error){tx.abort(); reject(error)}
   });
 }
-export const removeCopy=(id:string)=>write(id);
+export async function removeCopy(id:string){
+  await write(id);
+  window.dispatchEvent(new Event("df-copies"));
+}
 
 export async function installShell(signal:AbortSignal){
   if(!isSecureContext || !navigator.serviceWorker || !window.caches || !window.indexedDB)
@@ -103,7 +117,7 @@ async function request(url:string,signal:AbortSignal){
   if(response.status!==200) throw Error("下載失敗（"+response.status+"），請連線後重試。");
   return response;
 }
-export async function download(song:SongSummary,lists:LibraryState["playlists"],signal:AbortSignal,progress:(text:string)=>void){
+export async function download(song:SongSummary,lists:LibraryState["playlists"],signal:AbortSignal,progress:(text:string)=>void,order:string[]){
   const path="/api/songs/"+encodeURIComponent(song.id);
   const get=(suffix="")=>request(path+suffix,signal);
   const scoreRes=await get();
@@ -138,25 +152,55 @@ export async function download(song:SongSummary,lists:LibraryState["playlists"],
   if(check.headers.get("ETag")!==version || check.headers.get("X-Export-Status")==="failed")
     throw Error("下載期間鼓譜已修改，請重試。");
   if(signal.aborted) throw signal.reason;
-  await write(song.id,{entry:{song,version,saved:Date.now(),bytes},pack:{score,waveform,layouts,audio,instruments},lists});
+  const pack={score,waveform,layouts,audio,instruments};
+  await write(song.id,{entry:{song,version,saved:Date.now(),bytes,position:order.indexOf(song.id)},pack,lists});
+  if(active?.id===song.id && active.version===version && !pinned(song.id)){
+    pin(song.id,version,pack);
+  }
 }
 
-let current:{id:string;pack:Pack;urls:Record<string,string>}|undefined;
-let ticket=0;
-export async function prepare(id:string){
-  const seq=++ticket;
-  const pack=await read<Pack>("packs",id);
-  if(!pack) throw Error("找不到離線副本，請連線後重新下載。");
-  if(seq!==ticket) throw Error("已切換曲目");
+// Keep the playing revision pinned across network changes. Never combine
+// audio from an older download with a newly saved score.
+let current:{id:string;version:string;pack:Pack;urls:Record<string,string>}|undefined;
+let active:{id:string;version:string}|undefined;
+function pin(id:string,version:string,pack:Pack){
   if(current) Object.values(current.urls).forEach(url=>URL.revokeObjectURL(url));
-  current={id,pack,urls:{}};
+  current={id,version,pack,urls:{}};
+  window.dispatchEvent(new Event("df-media-ready"));
+}
+export function pinned(id:string){
+  return current?.id===id && active?.id===id && current.version===active.version;
+}
+export function activeVersion(id:string){
+  return pinned(id)?current?.version:undefined;
+}
+export function setRevision(id:string,version:string|undefined){
+  active=version?{id,version}:undefined;
+}
+export async function prepare(id:string,version:string|undefined,valid:()=>boolean){
+  if(version && activeVersion(id)===version) return;
+  const table=(await database()).transaction(["index","packs"]);
+  const entry=table.objectStore("index").get(id);
+  const data=table.objectStore("packs").get(id);
+  await new Promise<void>((resolve,reject)=>{
+    table.oncomplete=()=>resolve();
+    table.onabort=()=>reject(table.error);
+  });
+  if(!valid()) return;
+  if(!entry.result || !data.result || (version && entry.result.version!==version)){
+    if(!version) throw Error("找不到離線副本，請連線後重新下載。");
+    return;
+  }
+  setRevision(id,entry.result.version);
+  pin(id,entry.result.version,data.result);
 }
 function loaded(id:string){
-  if(!current || current.id!==id) throw Error("請先載入離線曲目");
+  if(!current || !pinned(id)) throw Error("此版本尚未下載，請連線後更新副本。");
   return current;
 }
 export const savedPack=(id:string)=>loaded(id).pack;
 export function savedUrl(id:string,track:string){
   const {urls,pack}=loaded(id);
+  if(!pack.audio[track]) throw Error("此音軌尚未下載");
   return urls[track]??=URL.createObjectURL(pack.audio[track]);
 }

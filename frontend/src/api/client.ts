@@ -1,4 +1,4 @@
-import {offline,entries,offlineLibrary,savedPack,savedUrl} from "../offline/storage";
+import {offline,pinned,activeVersion,entries,offlineLibrary,savedPack,savedUrl} from "../offline/storage";
 import {
   getDemoCustomMixUrl,
   getDemoMediaUrl,
@@ -115,7 +115,11 @@ function demoUnsupportedError(): Error {
 
 async function jsonFetch<T>(url: string, init?: RequestInit, inspect?: (headers: Headers) => void): Promise<T> {
   if(offline) throw Error("請回到線上曲庫操作。");
-  const res = await fetch(url, init);
+  const res = await fetch(url, init).catch(error=>{
+    if(!DEMO_MODE && (!init?.signal?.aborted || init.signal.reason?.name==="TimeoutError") && url.startsWith("/api/")) window.dispatchEvent(new Event("df-unreachable"));
+    throw error;
+  });
+  if(!DEMO_MODE && res.status===503) window.dispatchEvent(new Event("df-unreachable"));
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try {
@@ -136,7 +140,7 @@ export async function fetchSongs(): Promise<SongSummary[]> {
     const { songs, library } = await ensureDemoIndex();
     return orderedDemoSongs(songs, library.song_order);
   }
-  return jsonFetch<SongSummary[]>("/api/songs");
+  return jsonFetch<SongSummary[]>("/api/songs",{signal:AbortSignal.timeout(6500)});
 }
 
 export async function fetchLibrary(): Promise<LibraryState> {
@@ -330,7 +334,11 @@ export async function switchSongDrumKit(songId: string, drumKit: string, base: S
 }
 
 export async function fetchScore(songId: string): Promise<ScoreDocument> {
-  if(offline) return savedPack(songId).score;
+  if(offline){
+    const score=savedPack(songId).score;
+    versions.set(score,activeVersion(songId)!);
+    return score;
+  }
   if (DEMO_MODE) {
     let sc = demoCache.scores.get(songId);
     if (!sc) {
@@ -544,7 +552,7 @@ export const INSTRUMENT_TRACKS = ["guitar", "bass", "vocals", "piano", "other"] 
 export type InstrumentTrack = (typeof INSTRUMENT_TRACKS)[number];
 
 export function mediaUrl(songId: string, track: MediaTrack, rev = 0): string {
-  if(offline) return savedUrl(songId,track);
+  if(pinned(songId)) return savedUrl(songId,track);
   if (DEMO_MODE) return getDemoMediaUrl(songId, track, rev);
   const base = `/api/songs/${encodeURIComponent(songId)}/media/${track}`;
   return rev > 0 ? `${base}?v=${rev}` : base;

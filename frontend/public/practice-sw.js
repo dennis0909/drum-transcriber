@@ -10,9 +10,17 @@ self.addEventListener("fetch", e => {
     return;
   }
   if (req.mode !== "navigate") return;
-  if (url.pathname === "/offline/") {
-    e.respondWith(caches.open(shell).then(async c => (await c.match("/offline/")) || fetch(req)));
-  } else if (url.pathname === "/") {
-    e.respondWith(fetch(req).catch(() => Response.redirect(new URL("/offline/",url).href)));
-  }
+  if (url.pathname !== "/" && url.pathname !== "/offline/") return;
+  // Use the same address online and offline. The legacy bookmark still works.
+  e.respondWith((async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+    try {
+      const response = await fetch(req, {signal:controller.signal});
+      if (response.ok || response.status < 500) return response;
+      return (await caches.match("/offline/", {cacheName:shell})) || response;
+    } catch {
+      return (await caches.match("/offline/", {cacheName:shell})) || Response.error();
+    } finally { clearTimeout(timeout); }
+  })());
 });

@@ -1,3 +1,4 @@
+import {offline} from "../offline/storage";
 import {DownloadButton} from "../offline/Downloads";
 import { useEffect, useState } from "react";
 import {
@@ -84,6 +85,16 @@ export function SongLibrary({
     setPickingSongs(false);
     setAssigningSongId(null);
   }, [activePlaylistId]);
+
+  useEffect(()=>{
+    if(offline){
+      setCreatingPlaylist(false);
+      setPickingSongs(false);
+      setReorderMode(false);
+      setRenamingPlaylist(false);
+      setAssigningSongId(null);
+    }
+  },[offline]);
 
   if (isMobile && !open) return null;
 
@@ -197,12 +208,12 @@ export function SongLibrary({
       {!demoMode && (
         <div className="p-3 border-b border-slate-800/80">
           <button
-            type="button"
+            type="button" disabled={offline} title={offline?"需要連線":undefined}
             onClick={() => {
               onNewSong();
               onClose?.();
             }}
-            className={`w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-semibold transition cursor-pointer ${
+            className={`disabled:opacity-40 w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-semibold transition cursor-pointer ${
               showIngest
                 ? "bg-sky-500 text-slate-950 shadow-md shadow-sky-500/25"
                 : "bg-sky-500/15 text-sky-300 border border-sky-500/40 hover:bg-sky-500/25"
@@ -221,7 +232,7 @@ export function SongLibrary({
             播放清單 / 群組
           </span>
           <button
-            type="button"
+            type="button" disabled={offline} title={offline?"需要連線":undefined}
             onClick={() => {
               setPendingSeedSongId(null);
               setCreatingPlaylist((v) => !v);
@@ -319,7 +330,7 @@ export function SongLibrary({
               ? `${activePlaylist.name} (${displayedSongs.length})`
               : `全部曲庫 (${displayedSongs.length})`}
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <fieldset disabled={offline} title={offline?"需要連線":undefined} className="disabled:opacity-40 flex items-center gap-1 shrink-0">
             {displayedSongs.length > 1 && (
               <button
                 type="button"
@@ -373,7 +384,7 @@ export function SongLibrary({
                 </button>
               </>
             )}
-          </div>
+          </fieldset>
         </div>
 
         {renamingPlaylist && activePlaylist && (
@@ -495,7 +506,7 @@ export function SongLibrary({
                     if(!reorderMode){onSelect(song.id);onClose?.()}
                   }
                 }}
-                draggable={!isMobile}
+                draggable={!offline && !isMobile}
                 onDragStart={(e) => {
                   setDragSongId(song.id);
                   e.dataTransfer.effectAllowed = "move";
@@ -584,7 +595,7 @@ export function SongLibrary({
                       </button>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-0.5 shrink-0">
+                    <fieldset disabled={offline} title={offline?"需要連線":undefined} className="disabled:opacity-40 flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -600,7 +611,7 @@ export function SongLibrary({
                       >
                         <FolderPlus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                       </button>
-                      {song.has_pdf && (
+                      {!offline && song.has_pdf && (
                         <a
                           href={exportUrl(song.id, "pdf", true)}
                           onClick={(e) => e.stopPropagation()}
@@ -635,7 +646,7 @@ export function SongLibrary({
                           <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                         </button>
                       ) : null}
-                    </div>
+                    </fieldset>
                   )}
                 </div>
 
