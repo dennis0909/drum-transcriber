@@ -12,6 +12,7 @@ VOICE_CODES: tuple[str, ...] = (
     "RC",
     "HH",
     "HO",
+    "HS",
     "HF",
     "RD",
     "RB",
@@ -30,6 +31,7 @@ VoiceCode = Literal[
     "RC",
     "HH",
     "HO",
+    "HS",
     "HF",
     "RD",
     "RB",
@@ -43,7 +45,7 @@ VoiceCode = Literal[
 ]
 
 UPPER_VOICES: frozenset[str] = frozenset(
-    {"CR2", "CR", "RC", "HH", "HO", "RD", "RB", "T1", "T2", "SD", "SG", "SR", "FT"}
+    {"CR2", "CR", "RC", "HH", "HO", "HS", "RD", "RB", "T1", "T2", "SD", "SG", "SR", "FT"}
 )
 LOWER_VOICES: frozenset[str] = frozenset({"BD", "HF"})
 

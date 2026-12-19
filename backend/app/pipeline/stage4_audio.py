@@ -108,6 +108,7 @@ VOICE_MIX_GAIN: dict[str, float] = {
     "T2": 1.02,
     "FT": 1.08,
     "HH": 0.74,
+    "HS": 0.75,
     "HO": 0.78,
     "HF": 0.68,
     "RD": 0.80,
@@ -144,6 +145,7 @@ GM_DRUM_MAP: dict[str, int] = {
     "SG": 38,
     "HH": 42,
     "HF": 44,
+    "HS": 46,  # GM has no dedicated half-open key.
     "HO": 46,
     "FT": 43,
     "T2": 47,
@@ -161,6 +163,7 @@ VOICE_PAN: dict[str, float] = {
     "SR": -0.05,
     "SG": -0.05,
     "HH": -0.36,
+    "HS": -0.36,
     "HO": -0.36,
     "HF": -0.36,
     "T1": -0.22,
@@ -304,6 +307,7 @@ def ensure_drum_kit(kit_dir: Path = DEFAULT_KIT_DIR) -> dict[str, Path]:
         "T2": lambda: _to_stereo(_synth_membrane(0.42, 152.0, 118.0, 0.14, 0.25, rng)),
         "FT": lambda: _to_stereo(_synth_membrane(0.52, 98.0, 72.0, 0.18, 0.24, rng)),
         "HH": lambda: _to_stereo(_synth_cymbal(0.11, 5200.0, 15000.0, 0.026, [6400.0, 8700.0], 0.25, rng)),
+        "HS": lambda: _to_stereo(_synth_cymbal(0.29, 3600.0, 14500.0, 0.10, [4200.0, 6100.0], 0.27, rng), 7),
         "HO": lambda: _to_stereo(_synth_cymbal(0.65, 3600.0, 14500.0, 0.19, [4200.0, 6100.0, 8900.0], 0.30, rng), 7),
         "HF": lambda: _to_stereo(_synth_cymbal(0.08, 2200.0, 7200.0, 0.020, [3100.0], 0.20, rng)),
         "RD": lambda: _to_stereo(_synth_cymbal(0.85, 2600.0, 13000.0, 0.26, [2850.0, 4120.0, 5890.0], 0.45, rng), 8),
@@ -436,6 +440,7 @@ def _load_kit_layers(
                 v_layers.append(data)
             layers_by_voice[voice] = v_layers
 
+        layers_by_voice["HS"] = [_apply_decay_taper(x.copy(), .18, .09, SR_OUT) for x in layers_by_voice["HO"]]
         layers_by_voice["RC"] = _build_acoustic_crash_roll_layers(layers_by_voice["CR"], SR_OUT)
         res = (layers_by_voice, True)
         _KIT_SAMPLE_CACHE[cache_key] = res
@@ -515,7 +520,7 @@ def _render_drums_wav(
 
     # Precompute timestamps for Open Hi-Hat choke on HH/HF and soft self-choke on consecutive HO
     choke_times = [t for t, ev in events if ev.v in ("HH", "HF")]
-    ho_times = [t for t, ev in events if ev.v == "HO"]
+    ho_times = [t for t, ev in events if ev.v in ("HO", "HS")]
     choke_idx = 0
     ho_idx = 0
 
@@ -576,7 +581,7 @@ def _render_drums_wav(
         g_r = gain * float(np.sin(ang)) * 1.414
 
         chunk = smp
-        if ev.v == "HO":
+        if ev.v in ("HO", "HS"):
             while choke_idx < len(choke_times) and choke_times[choke_idx] <= t + 0.010:
                 choke_idx += 1
             while ho_idx < len(ho_times) and ho_times[ho_idx] <= t + 0.010:

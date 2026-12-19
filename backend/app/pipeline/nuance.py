@@ -163,49 +163,121 @@ def _wash(bars, audio, sr):
 
 def _double_kicks(bars, click, body, sr):
     """Restore a missing 32nd only after a second beater transient and a fresh low attack."""
-    hop = round(sr*.002)
-    hi,lo = (_db_frames(y,hop) for y in (click,body))
-    kicks = sorted(t for _,t,s in _slots(bars) if any(e.v=="BD" for e in s))
-    raw = sorted(e.time_sec for _,_,s in _slots(bars) for e in s if e.v=="BD" and e.time_sec is not None)
+    hop = round(sr * 0.002)
+    hi, lo = (_db_frames(y, hop) for y in (click, body))
+    kicks = sorted(t for _, t, s in _slots(bars) if any(e.v == "BD" for e in s))
+    raw = sorted(
+        e.time_sec
+        for _, _, s in _slots(bars)
+        for e in s
+        if e.v == "BD" and e.time_sec is not None
+    )
     if not kicks:
         return
+
     def peak(t):
-        j = round(sr*t/hop)
-        return hi[max(0,j-6):j+9].max(initial=-120.)
-    floor = max(-40., np.percentile([peak(t) for t in kicks],75)-12)
+        j = round(sr * t / hop)
+        return hi[max(0, j - 6) : j + 9].max(initial=-120.0)
+
+    floor = max(-40.0, np.percentile([peak(t) for t in kicks], 75) - 12)
     for b in bars:
         if b.is_tacet:
             continue
         occupied = {g.beat for g in b.tuplets}
-        for k,(u,v) in enumerate(zip(b.beat_times,[*b.beat_times[1:],b.end_sec])):
-            step = (v-u)/8
-            if k in occupied or not .038 <= step <= .095:
+        for k, (u, v) in enumerate(zip(b.beat_times, [*b.beat_times[1:], b.end_sec])):
+            step = (v - u) / 8
+            if k in occupied or not 0.038 <= step <= 0.095:
                 continue
             added = {}
-            for sub in (1,3,5,7):
-                t = u+sub*step
-                if not _near(kicks,t,step+.005) or _near(raw,t,step*.65):
+            # When fusion kept the second stroke, its measured time may
+            # sit midway between sixteenths. Require a fresh attack at both
+            # positions before moving that event and recovering the first.
+            moves = {}
+
+            def attack_at(t):
+                j = round(sr * t / hop)
+                if j < 16 or j + 15 >= min(len(hi), len(lo)):
+                    return False
+                attack = hi[j - 5 : j + 7].max()
+                return (
+                    attack >= floor
+                    and attack >= hi[j - 12 : j - 5].mean() + 7
+                    and lo[j : j + 14].max()
+                    >= max(-34.0, lo[j - 10 : j - 2].mean() + 5)
+                )
+
+            for sub in (1, 3, 5, 7):
+                t = u + sub * step
+                if not _near(kicks, t, step + 0.005):
                     continue
-                j = round(sr*t/hop)
-                if j<16 or j+15>=len(hi):
+                if _near(raw, t, step * 0.65):
+                    if not attack_at(t):
+                        continue
+                    for n in (sub - 1, sub + 1):
+                        if n >= 8:
+                            continue
+                        base = t - step
+                        slot = b.grid_16[4 * k + n // 2]
+                        existing = next(
+                            (
+                                e
+                                for e in slot
+                                if e.v == "BD"
+                                and e.time_sec is not None
+                                and abs(e.time_sec - t) < step * 0.30
+                            ),
+                            None,
+                        )
+                        if (
+                            existing
+                            and not _near(raw, base, step * 0.60)
+                            and attack_at(base)
+                            and (
+                                n == sub - 1
+                                or not any(
+                                    e.v == "BD" for e in b.grid_16[4 * k + sub // 2]
+                                )
+                            )
+                        ):
+                            moves[n] = sub
+                            _mark(b, t, "BD", "快速雙踩")
+                            break
                     continue
-                attack = hi[j-5:j+7].max()
-                if attack<floor or attack<hi[j-12:j-5].mean()+7:
+                if not attack_at(t):
                     continue
-                if lo[j:j+14].max() < max(-34.,lo[j-10:j-2].mean()+5):
-                    continue
-                added[sub] = HitEvent(v="BD",vel=94,time_sec=round(t,4),confidence=.72)
-                _mark(b,t,"BD","快速雙踩")
-            if added:
-                hits = [b.grid_16[k*4+j//2] if j%2==0 else [added[j]] if j in added else [] for j in range(8)]
-                b.grid_16[4*k:4*k+4] = [[],[],[],[]]
-                b.tuplets.append(TupletGroup(beat=k,division=8,hits=hits))
-        b.tuplets.sort(key=lambda g:g.beat)
+                added[sub] = HitEvent(
+                    v="BD", vel=94, time_sec=round(t, 4), confidence=0.72
+                )
+                _mark(b, t, "BD", "快速雙踩")
+            if added or moves:
+                hits = [
+                    b.grid_16[k * 4 + j // 2]
+                    if j % 2 == 0
+                    else [added[j]]
+                    if j in added
+                    else []
+                    for j in range(8)
+                ]
+                for n, sub in moves.items():
+                    e = next(e for e in hits[n] if e.v == "BD")
+                    hits[n].remove(e)
+                    hits[sub].append(e)
+                    hits[sub - 1].append(
+                        HitEvent(
+                            v="BD",
+                            vel=94,
+                            time_sec=round(u + (sub - 1) * step, 4),
+                            confidence=0.72,
+                        )
+                    )
+                b.grid_16[4 * k : 4 * k + 4] = [[], [], [], []]
+                b.tuplets.append(TupletGroup(beat=k, division=8, hits=hits))
+        b.tuplets.sort(key=lambda g: g.beat)
 
 
 def refine_articulations(bars, audio, click, body, ev, mix, sr):
     if ev.available:
-        _ghosts(bars,audio,ev,mix,sr)
+        _ghosts(bars, audio, ev, mix, sr)
         _rides(bars,audio,ev,mix,sr)
     if mix is not None:
         _wash(bars,audio,sr)

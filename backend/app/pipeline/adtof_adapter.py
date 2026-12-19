@@ -52,6 +52,7 @@ def _dedup_peaks_by_wait(
     probs: np.ndarray,
     fps: int,
     min_wait_sec: float,
+    preserve_doubles: bool = False,
 ) -> list[tuple[float, float]]:
     """Enforce minimum wait time between peaks, keeping the higher-probability peak."""
     n_frames = len(probs)
@@ -59,7 +60,7 @@ def _dedup_peaks_by_wait(
         return []
 
     kept: list[tuple[float, float]] = []
-    doubles = trace.experimental('D05')
+    doubles = preserve_doubles or trace.experimental('D05')
     for t in sorted(times_sec):
         idx = int(np.clip(round(t * fps), 0, n_frames - 1))
         prob = float(probs[idx])
@@ -87,6 +88,7 @@ def _pick_peaks(adtof, act: np.ndarray, thresh_map: dict[str, float], source="dr
             act[:, col_idx],
             fps=ADTOF_FPS,
             min_wait_sec=MIN_WAIT_SEC[class_name],
+            preserve_doubles=class_name == "kick",
         )
         if trace.enabled():
             kept = {t for t,_ in out[class_name]}

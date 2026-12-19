@@ -19,11 +19,11 @@ FAMILY_COL: dict[str, int] = {
     "BD": 0,
     "SD": 1, "SR": 1, "SG": 1,
     "T1": 2, "T2": 2, "FT": 2,
-    "HH": 3, "HO": 3, "HF": 3,
+    "HH": 3, "HO": 3, "HS": 3, "HF": 3,
     "RD": 4, "RB": 4, "CR": 4, "CR2": 4, "RC": 4,
 }
 COL_NAMES = ("BD", "SD", "TT", "HH", "CY")
-CYMBAL_VOICES = frozenset({"HH", "HO", "HF", "RD", "RB", "CR", "CR2", "RC"})
+CYMBAL_VOICES = frozenset({"HH", "HO", "HS", "HF", "RD", "RB", "CR", "CR2", "RC"})
 
 
 def iter_events(score: ScoreDocument) -> Iterator[tuple[BarData, int, Optional[TupletGroup], HitEvent]]:
@@ -131,7 +131,7 @@ def unison_offset_ms(score: ScoreDocument) -> Optional[float]:
     for bar in score.bars:
         for events in bar.grid_16:
             kick = [e.time_sec for e in events if e.v == "BD" and e.time_sec is not None]
-            other = [e.time_sec for e in events if e.v in ("HH", "HO", "CR", "SD", "SR") and e.time_sec is not None]
+            other = [e.time_sec for e in events if e.v in ("HH", "HO", "HS", "CR", "SD", "SR") and e.time_sec is not None]
             if kick and other:
                 diffs.append((other[0] - kick[0]) * 1000.0)
     return float(np.median(diffs)) if diffs else None
@@ -188,7 +188,7 @@ def explain_candidate(rows, seconds, voices, tolerance=.035):
     # Include earlier evidence without conflating e.g. T1 with a final FT.
     families = {"BD": ("kick",), "SD": ("snare",), "SG": ("snare",), "SR": ("snare",),
                 "T1": ("toms",), "T2": ("toms",), "FT": ("toms",), "HH": ("hh",),
-                "HO": ("hh",), "CR": ("crash", "cymbals"), "RD": ("ride", "cymbals")}
+                "HO": ("hh",), "HS": ("hh",), "CR": ("crash", "cymbals"), "RD": ("ride", "cymbals")}
     allowed = set(voices)
     for v in voices:
         allowed.update(families.get(v, ()))

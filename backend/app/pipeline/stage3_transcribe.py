@@ -23,6 +23,8 @@ from app.models.score import (
     VoiceCode,
 )
 from app.pipeline import event_trace as trace
+from app.pipeline.strike_grid import repair_phase, repeated_strokes
+from app.pipeline.articulation import paired_toms, hat_details
 from app.pipeline.diagnostics import review_risks
 from app.pipeline.recovery import recover_masked_hits
 from app.pipeline.nuance import refine_articulations
@@ -322,7 +324,7 @@ def _suppress_decay_echoes(
 
         prev_t, prev_pk, prev_rw, prev_conf = kept[-1]
         dt_ms = (t - prev_t) * 1000.0
-        if trace.experimental("D05") and 38 <= dt_ms < echo_ms and conf >= .65:
+        if (kind == "kick" or trace.experimental("D05")) and 38 <= dt_ms < (echo_ms if trace.experimental("D05") else dedup_ms) and conf >= .65:
             valley = _valley_rms(y_filt, sr, prev_t, t, prev_guard_ms=14)
             attack = _window_rms(y_filt, sr, t+.009, 8, 10)
             if attack > 2.4 * max(valley, 1e-4) and rw > .18 * prev_rw:
@@ -1070,6 +1072,8 @@ def _quantize_bars(
                             chosen_div = 8
                             break
 
+            if chosen_div is None and repeated_strokes(beat_items, beat_dur):
+                chosen_div = 8
             if limb_grid:
                 chosen_div = _joint_grid(beat_items)
 
@@ -1106,6 +1110,13 @@ def _quantize_bars(
                         )
                     )
 
+        # A late sixteenth may round to the following downbeat. If that beat
+        # uses a tuplet, its regular slots are hidden by notation and the editor.
+        for group in tuplets:
+            index = 4 * group.beat
+            if grid_16[index]:
+                group.hits[0] = _limit_slot_limbs(group.hits[0] + grid_16[index])
+                grid_16[index] = []
         grid_16 = [_limit_slot_limbs(s) for s in grid_16]
 
         # Compute bar confidence & review flag
@@ -1131,6 +1142,8 @@ def _quantize_bars(
         )
 
         review_reasons: list[str] = []
+        if len(all_bar_events) < len(bucket):
+            review_reasons.append("同格擊點已合併，請覆核")
         if tom_count >= 3:
             review_reasons.append("桶鼓過門小節")
         if real_tuplets:
@@ -1184,6 +1197,7 @@ def _enrich_sections(sections: list[SectionInfo], bars: list[BarData]) -> None:
     cym_labels = {
         "HH": "Closed HH",
         "HO": "Open HH",
+        "HS": "Half-open HH",
         "RD": "Ride 鈸面",
         "RB": "Ride Bell",
         "CR": "Crash Wash",
@@ -1207,7 +1221,7 @@ def _enrich_sections(sections: list[SectionInfo], bars: list[BarData]) -> None:
             # Exclude beat 1 crash accent from dominating primary cymbal count unless section has many crashes
             for slot_idx, s in enumerate(b.grid_16):
                 for e in s:
-                    if e.v in ("HH", "HO", "RD", "RB"):
+                    if e.v in ("HH", "HO", "HS", "RD", "RB"):
                         cym_counts[e.v] = cym_counts.get(e.v, 0) + 1
                     elif e.v == "CR":
                         crash_hits_total += 1
@@ -3221,6 +3235,8 @@ def transcribe_drums(
     all_hits.extend(kick_hits)
     _phase_align_grid(bar_frames, kick_times + [h.time_sec for h in snare_hits if h.voice in ("SD", "SR")])
 
+    repair_phase(bar_frames, all_hits)
+
     # 3. Toms
     tom_hits = _fuse_tom_hits(
         audio,
@@ -3293,6 +3309,8 @@ def transcribe_drums(
         _flag_contested_hits(bars, audio, raw_toms, y_toms_f, ev, SR_ANALYSIS)
     recover_masked_hits(bars, audio, y_kick_sub, y_kick_mid, ev, ev_mix, SR_ANALYSIS)
     refine_articulations(bars, audio, y_kick_click, y_kick_f, ev, ev_mix, SR_ANALYSIS)
+    paired_toms(bars, audio["toms"], SR_ANALYSIS)
+    hat_details(bars, audio["hh"], SR_ANALYSIS)
     trace.grid_snapshot(bars,"final")
     _enrich_sections(sections, bars)
 

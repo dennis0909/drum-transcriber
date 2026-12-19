@@ -18,6 +18,7 @@ VOICE_Y: dict[str, float] = {
     "CR": -8.5,
     "RC": -8.5,
     "HH": -4.25,
+    "HS": -4.25,
     "HO": -4.25,
     "RD": 0.0,
     "RB": 0.0,
@@ -64,9 +65,11 @@ def draw_notehead(x: float, y: float, code: str) -> str:
         els.append(f'<line x1="{x-3.3:.1f}" y1="{y-3.3:.1f}" x2="{x+3.3:.1f}" y2="{y+3.3:.1f}" stroke="#6d28d9" stroke-width="1.45"/>')
         els.append(f'<line x1="{x-3.3:.1f}" y1="{y+3.3:.1f}" x2="{x+3.3:.1f}" y2="{y-3.3:.1f}" stroke="#6d28d9" stroke-width="1.45"/>')
         els.append(f'<path d="M {x-12:.1f} {y+8.5:.1f} L {x-5.5:.1f} {y+6.5:.1f} M {x-12:.1f} {y+8.5:.1f} L {x-5.5:.1f} {y+10.5:.1f}" fill="none" stroke="#6d28d9" stroke-width="1.05"/>')
-    elif code in ("HH", "HO", "RD", "HF"):
+    elif code in ("HH", "HO", "HS", "RD", "HF"):
         els.append(f'<line x1="{x-3.6:.1f}" y1="{y-3.4:.1f}" x2="{x+3.6:.1f}" y2="{y+3.4:.1f}" stroke="#111" stroke-width="1.45"/>')
         els.append(f'<line x1="{x-3.6:.1f}" y1="{y+3.4:.1f}" x2="{x+3.6:.1f}" y2="{y-3.4:.1f}" stroke="#111" stroke-width="1.45"/>')
+        if code == "HS":
+            els.append(f'<path d="M {x-3:.1f} {y-9:.1f} a3 3 0 0 1 6 0" fill="none" stroke="#1d4ed8" stroke-width="1.4"/>')
         if code == "HO":
             els.append(f'<circle cx="{x:.1f}" cy="{y-10.2:.1f}" r="2.4" fill="#fff" stroke="#1d4ed8" stroke-width="1.25"/>')
     elif code == "RB":
@@ -326,6 +329,8 @@ def render_legend_svg() -> str:
         ("CR", "Crash 鈸", "上加一線"),
         ("RC", "Crash Roll", "鈸滾奏 ///"),
         ("HO", "Open HH 開鈸", "上加一間+○"),
+        ("HS", "半開鈸", "半圈"),
+        ("HF", "腳踩鈸", "下方 ×"),
         ("HH", "Hi-Hat 閉鈸", "上加一間"),
         ("RD", "Ride 鈸面", "第五線 ×"),
         ("RB", "Ride Bell", "第五線 ◆"),

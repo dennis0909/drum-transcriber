@@ -526,8 +526,24 @@ def test_sick_love_song_constant_bpm_and_outro_alignment(score_sick_love: ScoreD
     assert _bar_tom_count(b148) >= 3, f"B148 finale fill missing toms: {_bar_tom_count(b148)}"
     assert b149.is_tacet is True, f"B149 expected tacet after finale fill, got is_tacet={b149.is_tacet}"
 
-    d8_beats = sum(1 for b in score_sick_love.bars for t in b.tuplets if t.division == 8)
-    assert d8_beats <= 6, f"Too many 32nd-note tuplet triggers: {d8_beats}"
+    # Counting subdivisions alone penalizes correctly split double strokes.
+    # Require a separate attack on the corresponding stem for BOTH notes.
+    d8 = [(b.bar, t) for b in score_sick_love.bars for t in b.tuplets if t.division == 8]
+    assert [(n, t.beat) for n, t in d8] == [
+        (69, 3), (71, 3), (73, 3), (75, 3), (108, 1), (117, 3), (119, 3), (121, 3)
+    ]
+    for number, group in d8:
+        stem, voices = ("toms", {"T1", "T2", "FT"}) if number == 108 else ("snare", {"SG", "SD"})
+        pair = [next(e for e in slot if e.v in voices) for slot in group.hits[-2:]]
+        assert 0.055 < pair[1].time_sec - pair[0].time_sec < 0.095
+        with sf.SoundFile(PROJECT_SICK_LOVE_DIR / "stems" / f"{stem}.wav") as audio:
+            sr = audio.samplerate
+            for e in pair:
+                audio.seek(round((e.time_sec - 0.024) * sr))
+                before = audio.read(round(0.020 * sr), always_2d=True).mean(axis=1)
+                audio.seek(round(e.time_sec * sr))
+                attack = audio.read(round(0.020 * sr), always_2d=True).mean(axis=1)
+                assert np.mean(attack ** 2) > 2 * np.mean(before ** 2), (number, e.time_sec)
 
     b53_59_rd = _count_voice(score_sick_love.bars[52:59], "RD") + _count_voice(score_sick_love.bars[52:59], "RB")
     assert 25 <= b53_59_rd <= 52, f"B53-B59 Ride count out of clean range [25, 52]: {b53_59_rd}"

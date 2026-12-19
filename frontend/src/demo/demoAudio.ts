@@ -134,8 +134,8 @@ function synthDrumVoice(
     return;
   }
 
-  if (voice === "HO") {
-    const dur = Math.min(0.45, maxDurSec ?? 0.45);
+  if (voice === "HO" || voice === "HS") {
+    const dur = Math.min(voice === "HS" ? 0.22 : 0.45, maxDurSec ?? 0.45);
     const n = Math.min(buf.length - start, Math.round(dur * SR));
     let p1 = 0;
     let p2 = 0;
@@ -386,10 +386,10 @@ export function prepareDemoSongAudioById(songId: string, score: ScoreDocument, r
   for (let i = 0; i < scheduledHits.length; i++) {
     const h = scheduledHits[i];
     let maxDur: number | undefined;
-    if (h.v === "HO" || h.v === "RC") {
+    if (h.v === "HO" || h.v === "HS" || h.v === "RC") {
       for (let j = i + 1; j < scheduledHits.length; j++) {
         const nxt = scheduledHits[j];
-        if (nxt.t > h.t + 0.03 && (nxt.v === "HH" || nxt.v === "HF" || (h.v === "RC" && (nxt.v === "CR" || nxt.v === "CR2" || nxt.v === "SD")))) {
+        if (nxt.t > h.t + 0.03 && (nxt.v === "HH" || nxt.v === "HF" || nxt.v === "HS" || (h.v === "RC" && (nxt.v === "CR" || nxt.v === "CR2" || nxt.v === "SD")))) {
           maxDur = nxt.t - h.t;
           break;
         }

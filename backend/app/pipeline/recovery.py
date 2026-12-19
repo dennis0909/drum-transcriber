@@ -6,8 +6,8 @@ import numpy as np
 from app.models.score import HitEvent, UPPER_VOICES
 from app.pipeline import event_trace as trace
 
-FAMILIES = ({"BD"}, {"SD", "SR", "SG"}, {"T1", "T2", "FT"}, {"HH", "HO"})
-CYMBALS = {"HH", "HO", "CR", "CR2", "RC", "RD", "RB"}
+FAMILIES = ({"BD"}, {"SD", "SR", "SG"}, {"T1", "T2", "FT"}, {"HH", "HO", "HS"})
+CYMBALS = {"HH", "HO", "HS", "CR", "CR2", "RC", "RD", "RB"}
 
 
 def _slots(bars):

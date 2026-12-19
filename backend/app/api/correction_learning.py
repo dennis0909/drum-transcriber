@@ -79,7 +79,7 @@ def suggest(folder, score, target):
         for key,old in original.items():
             new = edited[key]
             changed = old ^ new
-            if old!=query[key] or not changed or not changed <= {"SG","SD","SR","BD","HH","HO","RD","RB","CR","CR2"}:
+            if old!=query[key] or not changed or not changed <= {"SG","SD","SR","BD","HH","HO","HS","HF","RD","RB","CR","CR2"}:
                 continue
             if (len(changed)>2 or len(new & UPPER_VOICES)>2 or len(new & LOWER_VOICES)>2
                     or len(new & CYMBALS)>1 or len(new & {"SG","SD","SR"})>1):
