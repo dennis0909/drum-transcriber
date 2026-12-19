@@ -129,7 +129,9 @@ export function playClockTrack(
     node.start(at + late, pos + late);
   }
   function pump() {
-    const horizon = ctx.currentTime + 0.40;
+    // Background tabs often batch timer callbacks at one-second intervals.
+    // Keep the same sample clock and extend only the queued stretch window.
+    const horizon = ctx.currentTime + (document.hidden ? 2.5 : 0.40);
     while (startAt + frame / sr < horizon || rate === 1) {
       if (rate === 1) {
         enqueue(buffer, startAt, offset, true);
@@ -160,9 +162,17 @@ export function playClockTrack(
     }
     timer = window.setTimeout(pump, 45);
   }
+  function primeHidden() {
+    if (!document.hidden || timer === undefined) return;
+    window.clearTimeout(timer);
+    timer = undefined;
+    pump();
+  }
   pump();
+  if (timer !== undefined) document.addEventListener("visibilitychange", primeHidden);
   return {
     stop() {
+      document.removeEventListener("visibilitychange", primeHidden);
       window.clearTimeout(timer);
       for (const node of nodes) { node.stop(); node.disconnect(); }
       nodes.clear();

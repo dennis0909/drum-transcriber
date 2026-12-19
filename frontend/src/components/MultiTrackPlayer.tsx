@@ -1,3 +1,4 @@
+import { useBackgroundPlayback } from "../hooks/useBackgroundPlayback";
 import { createClickBus } from "./clickBus";
 import { playClockTrack } from "./clockTrack";
 import { DecodeCache } from "./DecodeCache";
@@ -576,7 +577,6 @@ export function MultiTrackPlayer({
   const trainerTarget = useRef<number | null>(null);
   const clickTrackRef = useRef<MetroClick[]>([]);
   const countInTimerRef = useRef<number | null>(null);
-  const countInRafRef = useRef<number | null>(null);
   const countInSourcesRef = useRef<AudioScheduledSourceNode[]>([]);
   const countInSessionRef = useRef<number>(0);
   const countInActiveRef = useRef<boolean>(false);
@@ -649,12 +649,26 @@ export function MultiTrackPlayer({
     return () => document.removeEventListener("pointerdown", onDown);
   }, [metroPanelOpen]);
 
+  const background = useBackgroundPlayback({
+    title: score.meta.title, duration: score.meta.duration_sec, rate: playbackRate,
+    playing: isPlaying || countingIn, busy: starting || countingIn,
+    position: getCurrentClockSec, seek: seekAll, pause: pausePlayback, stop: stopPlayback,
+    play: () => {
+      if (!intent.current && !countInActiveRef.current && !isPlayingRef.current) startPlayback();
+    },
+  });
+
   function ensureAudioContext(): AudioContext {
     if (!audioCtxRef.current) {
       const Ctx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      audioCtxRef.current = new Ctx();
+      const ctx = audioCtxRef.current = new Ctx();
+      ctx.onstatechange = () => {
+        // A system interruption can stop Web Audio without a media pause event.
+        if (ctx !== audioCtxRef.current || ctx.state === "running" || ctx.state === "closed") return;
+        if ((webAudioRef.current && isPlayingRef.current) || countInActiveRef.current) pausePlayback();
+      };
     }
     return audioCtxRef.current;
   }
@@ -887,7 +901,7 @@ export function MultiTrackPlayer({
     if (!metro || !isMetronomeAudible(chs) || audioCtxRef.current?.state !== "running") return;
     queue.current.schedule(clickTrackRef.current, {
       cur, at, rate, nextRate: trainerRate(rate, trainerRef.current), lap: lap.current,
-      offset: clickOffsetMsRef.current / 1000, ahead: METRO_LOOKAHEAD_SEC, loop: loopRef.current,
+      offset: clickOffsetMsRef.current / 1000, ahead: document.hidden ? 2.5 : METRO_LOOKAHEAD_SEC, loop: loopRef.current,
     }, e => triggerMetronomeClick(e.level, metro.volume, metro.pan, e.at));
   }
 
@@ -1057,10 +1071,6 @@ export function MultiTrackPlayer({
     if (countInTimerRef.current !== null) {
       window.clearTimeout(countInTimerRef.current);
       countInTimerRef.current = null;
-    }
-    if (countInRafRef.current !== null) {
-      cancelAnimationFrame(countInRafRef.current);
-      countInRafRef.current = null;
     }
     for (const node of countInSourcesRef.current) {
       try {
@@ -1504,7 +1514,7 @@ export function MultiTrackPlayer({
     const offsetSec = clickOffsetMsRef.current / 1000;
 
     const useWebAudio =
-      webAudioRef.current || isMetronomeAudible(channelsRef.current) ||
+      document.hidden || webAudioRef.current || isMetronomeAudible(channelsRef.current) ||
       (playModeRef.current !== "custom" && !isSlowRate(rate) && targetSec < countInSongSec + 0.18);
 
     const updateLedFromTimes = (beatStarts: number[], now: number, prevKey: string): string => {
@@ -1610,6 +1620,7 @@ export function MultiTrackPlayer({
       return;
     }
 
+    // Animation frames stop in hidden tabs. Poll both media fallbacks via the transport timer.
     // Path B: Muted <audio> pre-roll (any speed) when enough song precedes targetSec
     if (targetSec >= countInSongSec + 0.18) {
       const preRollLeadSec = Math.max(0.25, 0.35 * rate);
@@ -1658,7 +1669,7 @@ export function MultiTrackPlayer({
             failedPlayback();
             return;
           }
-          countInRafRef.current = requestAnimationFrame(tickPreRoll);
+          countInTimerRef.current = window.setTimeout(tickPreRoll, TRANSPORT_POLL_MS);
           return;
         }
 
@@ -1666,7 +1677,7 @@ export function MultiTrackPlayer({
         if (el.paused || now > tTarget + 0.5) return failedPlayback();
         if (el.currentTime >= targetSec - 0.012) {
           el.muted = false;
-          countInRafRef.current = null;
+          countInTimerRef.current = null;
           countInSourcesRef.current = [];
           countInActiveRef.current = false;
           setCountingIn(false);
@@ -1677,9 +1688,9 @@ export function MultiTrackPlayer({
           setIsPlaying(true);
           return;
         }
-        countInRafRef.current = requestAnimationFrame(tickPreRoll);
+        countInTimerRef.current = window.setTimeout(tickPreRoll, TRANSPORT_POLL_MS);
       };
-      countInRafRef.current = requestAnimationFrame(tickPreRoll);
+      countInTimerRef.current = window.setTimeout(tickPreRoll, TRANSPORT_POLL_MS);
       return;
     }
 
@@ -1732,7 +1743,7 @@ export function MultiTrackPlayer({
           countInSourcesRef.current = scheduled;
           lastLedKey = updateLedFromTimes(beatStarts, ctx.currentTime, lastLedKey);
         }
-        countInRafRef.current = requestAnimationFrame(tickWarm);
+        countInTimerRef.current = window.setTimeout(tickWarm, TRANSPORT_POLL_MS);
         return;
       }
 
@@ -1746,7 +1757,7 @@ export function MultiTrackPlayer({
       }
       if (!started && now > tTarget + 0.5) return failedPlayback();
       if (started && now >= tTarget - 0.01) {
-        countInRafRef.current = null;
+        countInTimerRef.current = null;
         countInSourcesRef.current = [];
         countInActiveRef.current = false;
         setCountingIn(false);
@@ -1757,15 +1768,17 @@ export function MultiTrackPlayer({
         setIsPlaying(true);
         return;
       }
-      countInRafRef.current = requestAnimationFrame(tickWarm);
+      countInTimerRef.current = window.setTimeout(tickWarm, TRANSPORT_POLL_MS);
     };
-    countInRafRef.current = requestAnimationFrame(tickWarm);
+    countInTimerRef.current = window.setTimeout(tickWarm, TRANSPORT_POLL_MS);
   }
 
   function startPlayback() {
     window.dispatchEvent(new Event("drum:transport"));
     setPlayError("");
     if (isPlayingRef.current) return;
+    background.activate();
+    if (getCurrentClockSec() >= durationRef.current - 0.001) seekAll(loopRef.current?.startSec ?? 0);
     if (countInBarsRef.current > 0) {
       const request = startWithCountIn();
       const token = countInSessionRef.current;
@@ -1778,6 +1791,7 @@ export function MultiTrackPlayer({
   }
 
   function pausePlayback() {
+    if (isPlayingRef.current) playbackClock.set(getCurrentClockSec());
     intent.current = false;
     playSessionRef.current++;
     setStarting(false);
@@ -1799,14 +1813,14 @@ export function MultiTrackPlayer({
   function stopPlayback() {
     pausePlayback();
     seekAll(loopRef.current ? loopRef.current.startSec : 0);
+    background.position();
   }
 
   function togglePlay() {
     if (
       intent.current || isPlayingRef.current ||
       countInActiveRef.current ||
-      countInTimerRef.current !== null ||
-      countInRafRef.current !== null
+      countInTimerRef.current !== null
     ) {
       pausePlayback();
     } else {
@@ -1822,6 +1836,7 @@ export function MultiTrackPlayer({
     if (!seekRequest || consumedSeek.current === seekRequest.seq) return;
     consumedSeek.current = seekRequest.seq;
     seekAll(seekRequest.sec);
+    background.position();
   }, [seekRequest]);
 
   useEffect(() => {
@@ -1991,7 +2006,18 @@ export function MultiTrackPlayer({
     };
 
     tick();
+    const sync = () => {
+      tick();
+      if (isPlayingRef.current) {
+        playbackClock.set(getCurrentClockSec());
+        background.position();
+      }
+    };
+    document.addEventListener("visibilitychange", sync);
     const timer = window.setInterval(tick, TRANSPORT_POLL_MS);
+    // The system extrapolates between updates. Correct drift, stalls and laps
+    // without writing position on every animation frame.
+    const progress = window.setInterval(background.position, 1000);
     let frame: number;
     const draw = () => {
       if (isPlayingRef.current) playbackClock.set(getCurrentClockSec());
@@ -1999,6 +2025,8 @@ export function MultiTrackPlayer({
     };
     frame = requestAnimationFrame(draw);
     return () => {
+      document.removeEventListener("visibilitychange", sync);
+      window.clearInterval(progress);
       window.clearInterval(timer);
       cancelAnimationFrame(frame);
     };
@@ -2131,6 +2159,20 @@ export function MultiTrackPlayer({
       ref={singleAudioRef}
       playsInline
       preload="auto"
+      onPause={({ currentTarget: el }) => {
+        // Native transport controls can pause the element directly, including
+        // on browsers without MediaSession. Ignore internal Web Audio handoffs.
+        if (el.paused && !el.ended && !webAudioRef.current && isPlayingRef.current) pausePlayback();
+      }}
+      onPlay={({ currentTarget: el }) => {
+        if (!el.paused && !el.muted && !webAudioRef.current && !intent.current &&
+            !countInActiveRef.current && !isPlayingRef.current) {
+          background.activate();
+          intent.current = true;
+          isPlayingRef.current = true;
+          setIsPlaying(true);
+        }
+      }}
       onEnded={() => {
         if (!webAudioRef.current && !loopRef.current) {
           pausePlayback();
