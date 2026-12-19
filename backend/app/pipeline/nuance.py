@@ -282,3 +282,102 @@ def refine_articulations(bars, audio, click, body, ev, mix, sr):
     if mix is not None:
         _wash(bars,audio,sr)
     _double_kicks(bars,click,body,sr)
+
+
+def _snare_dynamics(slots, y, sr, ev, mix):
+    # A median over the entire snare stem can itself represent soft strokes.
+    # Anchor the upper register using detected hits, including rim accents.
+    notes = [(b, t, slot, e, _level(y, sr, t))
+             for b, t, slot in slots for e in slot if e.v in {"SD", "SG", "SR"}]
+    levels = [db for _, t, _, _, db in notes if ev.at(t, "SD") >= .12 and db > -65]
+    if len(levels) < 32:
+        return
+    median, accent = np.percentile(levels, [50, 90])
+    if accent < -48:
+        return
+    for b, t, slot, hit, db in notes:
+        if hit.v == "SR" or ev.at(t, "TT") >= .35 or mix.at(t, "SD") < .08:
+            continue
+        if hit.v == "SD":
+            # Only use the quiet register when the two registers are well separated.
+            if (accent - median < 12 or not 15 < accent - db < 30
+                    or ev.at(t, "SD") < .12
+                    or _level(y, sr, t, -.012, .026) < _level(y, sr, t, -.065, -.028) + 10):
+                continue
+            hit.v = "SG"
+            hit.vel = min(55, max(30, round(hit.vel * .47)))
+            reason = "小鼓弱音"
+        else:
+            # A crisp backbeat reinforced by both kick and cymbal can look
+            # quiet after separation. Keep syncopated ghost notes untouched.
+            voices = {e.v for e in slot}
+            if (len(b.beat_times) != 4 or t not in b.beat_times[1::2]
+                    or "BD" not in voices or not voices & CYMBALS
+                    or db <= accent - 12 or ev.at(t, "SD") < .08
+                    or _level(y, sr, t, -.012, .026) < _level(y, sr, t, -.065, -.028) + 12):
+                continue
+            hit.v = "SD"
+            hit.vel = max(76, hit.vel)
+            reason = "小鼓重拍"
+        hit.confidence = min(.72, hit.confidence)
+        _mark(b, t, hit.v, reason)
+
+
+def _ride_continuity(slots, audio, sr, ev, mix):
+    # Freeze anchors before classification so a correction cannot seed another.
+    anchors = sorted(t for _, t, slot in slots if any(e.v in ("RD", "RB") for e in slot))
+    crashes = [(b, t, slot, e) for b, t, slot in slots for e in slot if e.v == "CR"]
+    if not crashes or len(anchors) < 8 or len(anchors) <= len(crashes):
+        return
+    typical = np.median([_level(audio["ride"], sr, t) for t in anchors])
+    tails = {}
+    accepted = []
+    for b, t, slot, hit in crashes:
+        if t == b.start_sec or any(e.v == "BD" for e in slot):
+            continue
+        i = bisect_left(anchors, t)
+        window = min(1.5, 3 * (b.end_sec - b.start_sec) / len(b.beat_times))
+        if not 0 < i < len(anchors) or max(t - anchors[i-1], anchors[i] - t) > window:
+            continue
+        if min(ev.at(t, "CY"), mix.at(t, "CY")) < .55:
+            continue
+        ride = _level(audio["ride"], sr, t)
+        crash = audio["crash"]
+        if ride <= max(-60, typical - 12):
+            continue
+        rise = _level(crash, sr, t, -.012, .026) - _level(crash, sr, t, -.065, -.028)
+        # A faint crash stem or a decaying wash with clear ride/hat separation.
+        crash_db = _level(crash, sr, t)
+        if rise >= 3:
+            continue
+        if crash_db >= -55:
+            if rise >= 0 or ride < _level(audio["hh"], sr, t) + 12:
+                continue
+            if crash_db > ride:
+                # A louder wash can mask a real accent. Require another such
+                # stroke on the same beat of a nearby bar before changing it.
+                if t not in b.beat_times:
+                    continue
+                key = (len(b.beat_times), b.beat_times.index(t), frozenset(e.v for e in slot))
+                tails.setdefault(key, []).append((b, t, hit))
+                continue
+        accepted.append((b, t, hit))
+    for group in tails.values():
+        for i, (b, t, hit) in enumerate(group):
+            if any(0 < abs(other.bar - b.bar) <= 2
+                   for other, _, _ in group[max(0, i-1):i+2]):
+                accepted.append((b, t, hit))
+    for b, t, hit in accepted:
+        hit.v = "RD"
+        hit.vel = min(92, hit.vel)
+        hit.confidence = min(.72, hit.confidence)
+        _mark(b, t, "RD", "Ride 連續擊與 Crash 尾音")
+
+
+def refine_dynamics(bars, audio, ev, mix, sr):
+    """Revoice existing hits on the final grid, including tuplets."""
+    if mix is None or not mix.available or not ev.available:
+        return
+    slots = [(b, t, s) for b, t, s in _slots(bars) if s and not b.tempo_edit]
+    _snare_dynamics(slots, audio["snare"], sr, ev, mix)
+    _ride_continuity(slots, audio, sr, ev, mix)

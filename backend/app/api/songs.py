@@ -24,7 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from app.api.correction_learning import grid as _bar_voices, suggest
+from app.api.correction_learning import grid as _bar_voices, strengths, suggest
 from app.api.job_manager import JobState, get_projects_root, job_manager
 from app.api.jobs import ALLOWED_AUDIO_EXTS
 from app.pipeline.stems_pack import BAR_PACK_NAME, PACK_NAME, instruments_ready, pack_entries, render_metronome_wav
@@ -87,6 +87,9 @@ def _log_corrections(project_dir: Path, old: ScoreDocument, new: ScoreDocument) 
         if before != after:
             rows.append(
                 {
+                    "schema": 2,
+                    "strengths": strengths(prev),
+                    "feel": bar.feel,
                     "ts": round(time.time(), 3),
                     "bar": bar.bar,
                     "start_sec": bar.start_sec,

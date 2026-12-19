@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { canLearn, fetchCorrections, type LearnedChange } from "../api/client";
 import type { BarData, ScoreDocument, VoiceCode } from "../types/score";
 
+const names: Partial<Record<VoiceCode,string>> = {
+  SG:"小鼓弱音", SD:"小鼓", SR:"框擊", RD:"Ride", RB:"Ride Bell", CR:"Crash", CR2:"Crash 2",
+};
 const pref = "df.hideCorrectionHints";
 const velocity: Partial<Record<VoiceCode,number>> = {SG:44,BD:108,CR:106,RD:82,HH:78};
 function muted() {
@@ -36,7 +39,11 @@ export function CorrectionHints({songId,score,draft,saved,commit,saving}:{
       : next.tuplets.find(g=>g.beat===beat && g.division===division)?.hits[slot];
     if(!target || remove.some(v=>!target.some(e=>e.v===v)) || add.some(v=>target.some(e=>e.v===v))) return;
     const keep = target.filter(e=>!remove.includes(e.v));
-    target.splice(0,target.length,...keep,...add.map(v=>({v,vel:velocity[v]??94})));
+    const replaced = remove.length===1 && add.length===1
+      ? target.find(e=>e.v===remove[0]) : undefined;
+    target.splice(0,target.length,...keep,...add.map(v=>({
+      v, vel:velocity[v]??94, time_sec:replaced?.time_sec,
+    })));
     commit(next);
   }
   return <div className="flex items-center flex-wrap gap-2 text-xs text-slate-300">
@@ -47,11 +54,12 @@ export function CorrectionHints({songId,score,draft,saved,commit,saving}:{
     {!hide && (current?.failed ? "無法讀取修正紀錄，請重新載入" :
       !unchanged ? "儲存後會在本機學習修正" :
       !current ? "比對中…" :
-      current.items.length===0 ? "同曲同版本至少兩個相似小節有一致修正時，會在這裡建議。" :
+      current.items.length===0 ? "同曲至少兩個相似小節的修正一致時，這裡會顯示建議。套用後仍需儲存。" :
       current.items.map(item=><button type="button" key={[item.beat,item.division,item.slot].join("/")}
         className="tool min-h-11 text-emerald-300" disabled={saving} onClick={()=>apply(item)}>
         套用至草稿 · 第 {item.beat+1} 拍第 {item.slot+1}/{item.division} 格
-        {item.remove.map(v=>" −"+v)}{item.add.map(v=>" ＋"+v)}（依據 {item.examples.length} 小節）
+        {item.remove.map(v=>" −"+(names[v]??v))}{item.add.map(v=>" ＋"+(names[v]??v))}
+        （依據第 {item.examples.slice(0,4).join("、")}{item.examples.length>4?" 等":""} 小節）
       </button>))}
   </div>
 }

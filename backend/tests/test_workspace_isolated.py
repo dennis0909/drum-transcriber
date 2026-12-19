@@ -307,3 +307,52 @@ def test_manual_tempo_api_owns_grid_and_undo(library):
     assert doc["beats"][17]["local_bpm"]==111
     doc["bars"][4]["tempo_edit"]=None
     assert put().json()["bars"][4]["beat_times"]==before["bars"][4]["beat_times"]
+
+
+@pytest.mark.parametrize("old,new", [("SD", "SG"), ("CR", "RD"), ("RD", "CR")])
+def test_net_edits_survive_upgrade_but_not_retiming_or_undo(library, old, new):
+    api, root = library
+    _learning_song(root)
+    path = root / "alpha/score.json"
+    doc = json.loads(path.read_bytes())
+    for i, bar in enumerate(doc["bars"][:5]):
+        slots = bar["grid_16"]
+        slots[4] = [{"v": old, "vel": 90}, {"v": "BD", "vel": 90}]
+        if i >= 2:  # different ending, same second beat
+            for j in range(8, 16):
+                slots[j] = []
+    path.write_text(json.dumps(doc))
+
+    def edit(n, j, voice):
+        response = api.get("/songs/alpha")
+        score = response.json()
+        score["bars"][n-1]["grid_16"][j][0]["v"] = voice
+        saved = api.put("/songs/alpha/score?reexport=false", json=score,
+                        headers={"If-Match": response.headers["etag"]})
+        assert saved.status_code == 200
+
+    def hints():
+        token = api.get("/songs/alpha").headers["etag"]
+        return api.get("/songs/alpha/corrections/5", headers={"If-Match": token}).json()
+
+    edit(1, 4, new)
+    edit(1, 12, "HO")
+    assert hints() == []
+    edit(2, 4, new)
+    expected = [dict(beat=1, division=4, slot=0, add=[new], remove=[old], examples=[1, 2])]
+    assert hints() == expected
+    current = json.loads(path.read_bytes())
+    current["meta"]["models_used"]["pipeline_rev"] = "upgraded"
+    path.write_text(json.dumps(current))
+    assert hints() == expected
+    current["bars"][4]["grid_16"][4][0]["vel"] = 35
+    path.write_text(json.dumps(current))
+    assert hints() == []
+    current["bars"][4]["grid_16"][4][0]["vel"] = 90
+    current["bars"][0]["beat_times"][1] += .01
+    path.write_text(json.dumps(current))
+    assert hints() == []
+    current["bars"][0]["beat_times"] = doc["bars"][0]["beat_times"]
+    path.write_text(json.dumps(current))
+    edit(1, 4, old)
+    assert hints() == []

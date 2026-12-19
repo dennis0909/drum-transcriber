@@ -27,7 +27,7 @@ from app.pipeline.strike_grid import repair_phase, repeated_strokes, stabilize_b
 from app.pipeline.articulation import paired_toms, hat_details, recover_hat_runs, open_hat_eighths
 from app.pipeline.diagnostics import review_risks
 from app.pipeline.recovery import recover_masked_hits
-from app.pipeline.nuance import refine_articulations
+from app.pipeline.nuance import refine_articulations, refine_dynamics
 from app.pipeline.adtof_adapter import ADTOF_FPS, run_adtof_on_drums, run_adtof_on_mix
 
 logger = logging.getLogger(__name__)
@@ -3317,6 +3317,7 @@ def transcribe_drums(
     paired_toms(bars, audio["toms"], SR_ANALYSIS)
     hat_details(bars, audio["hh"], SR_ANALYSIS)
     adapt_triplet_grid(bars, bar_frames)
+    refine_dynamics(bars, audio, ev, ev_mix, SR_ANALYSIS)
     trace.grid_snapshot(bars,"final")
     _enrich_sections(sections, bars)
 

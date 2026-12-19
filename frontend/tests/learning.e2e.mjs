@@ -27,6 +27,7 @@ test('Learning suggestions are versioned, reversible drafts and can be hidden',a
   await p.keyboard.press('e')
   const choice=p.getByRole('button',{name:/套用至草稿/})
   await choice.waitFor()
+  assert.match(await choice.innerText(),/小鼓弱音.*依據第 1、3 小節/s)
   assert.equal(count,1)
   const modified=p.getByText(/儲存 \d+ 個修改/)
   assert.equal(await modified.count(),0)

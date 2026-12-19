@@ -17,6 +17,33 @@ def grid(bar):
     }
 
 
+def strengths(bar):
+    """Store pre-edit MIDI velocities for articulation matching, never audio."""
+    if bar.is_tacet:
+        return {}
+    beats = {group.beat: group.hits for group in bar.tuplets}
+    result = {}
+    for n in range(len(bar.beat_times)):
+        slots = beats.get(n, bar.grid_16[4*n:4*n+4])
+        for pos, slot in enumerate(slots):
+            for e in slot:
+                if e.v in {"SD", "SG", "SR", "RD", "RB", "CR", "CR2"}:
+                    result[f"{n}/{len(slots)}/{pos}/{e.v}"] = e.vel
+    return result
+
+
+def _compatible(row, key, old, new, levels):
+    if row.get("schema") != 2 or len(old - new) != 1 or len(new - old) != 1:
+        return True
+    beat, div, pos = key
+    token = f"{beat}/{div}/{pos}/{next(iter(old - new))}"
+    if token not in levels:
+        return True
+    previous = row.get("strengths")
+    value = previous.get(token) if isinstance(previous, dict) else None
+    return type(value) is int and abs(value - levels[token]) <= 12
+
+
 def _pattern(doc):
     if doc["is_tacet"]:
         return {}
@@ -29,7 +56,7 @@ def _pattern(doc):
     return result
 
 
-def _examples(folder, score, bar):
+def _examples(folder, score):
     log = folder / "corrections.jsonl"
     if not log.is_file() or log.is_symlink():
         return {}
@@ -43,13 +70,50 @@ def _examples(folder, score, bar):
         for line in stream:
             try:
                 row = json.loads(line)
-                if (isinstance(row,dict) and row.get("edition") == meta.get("score_edition","single")
-                        and row.get("pipeline_rev") == meta.get("pipeline_rev")
-                        and type(row.get("bar")) is int and row["bar"] != bar):
-                    rows[row["bar"]] = row
+                if (not isinstance(row, dict) or type(row.get("bar")) is not int
+                        or row.get("edition") != meta.get("score_edition", "single")):
+                    continue
+                number = row["bar"]
+                # Legacy edits have no feel fingerprint. Keep them revision-local.
+                if row.get("schema") != 2 and row.get("pipeline_rev") != meta.get("pipeline_rev"):
+                    rows.pop(number, None)
+                    continue
+                prior = rows.get(number)
+                # Fold a continuous chain into one net vote, including undo.
+                if (prior and prior.get("after") == row.get("before")
+                        and all(prior.get(k) == row.get(k)
+                                for k in ("schema", "start_sec", "end_sec", "beat_times", "feel"))):
+                    row["before"] = prior.get("before")
+                    row["strengths"] = prior.get("strengths")
+                rows[number] = row
             except (ValueError, UnicodeError):
                 continue
     return rows
+
+
+def _confirmed(row, source):
+    """Carry saved edits across engine upgrades only on the same unchanged bar."""
+    if row.get("beat_times") != source.beat_times or row.get("after") != grid(source):
+        return False
+    if row.get("schema") == 2:
+        return (row.get("start_sec") == source.start_sec and row.get("end_sec") == source.end_sec
+                and row.get("feel") == source.feel)
+    return True
+
+
+def _matches_beat(original, query, key, changed):
+    # Only revoice an existing stroke when surrounding beats differ.
+    if (len(changed) != 2 or not (changed <= {"SD", "SG", "SR"}
+                                  or changed <= {"RD", "RB", "CR", "CR2"})):
+        return False
+    beat = key[0]
+    context = {k: v for k, v in original.items() if k[0] == beat}
+    return (sum(map(len, context.values())) >= 3
+            and context == {k: v for k, v in query.items() if k[0] == beat})
+
+
+def _features(pattern):
+    return {(key, v) for key, slot in pattern.items() for v in slot}
 
 
 def suggest(folder, score, target):
@@ -57,37 +121,48 @@ def suggest(folder, score, target):
     query = _pattern(grid(target))
     if not query:
         return []
-    bars = {b.bar:b for b in score.bars}
+    bars = {b.bar: b for b in score.bars}
     votes = defaultdict(lambda: defaultdict(list))
-    for num,row in _examples(folder, score, target.bar).items():
+    examples = _examples(folder, score)
+    protected = set()
+    features = _features(query)
+    levels = strengths(target)
+    for num, row in examples.items():
         source = bars.get(num)
-        if (not source or source.feel != target.feel or source.beat_times != row.get("beat_times")
-                or row.get("after") != grid(source)
-                or abs(source.local_bpm-target.local_bpm) > .12*target.local_bpm):
+        if (not source or source.feel != target.feel or not _confirmed(row, source)
+                or len(source.beat_times) != len(target.beat_times)
+                or abs(source.local_bpm - target.local_bpm) > .12 * target.local_bpm):
             continue
         try:
             original = _pattern(row["before"])
             edited = _pattern(row["after"])
         except (KeyError, TypeError, ValueError):
             continue
-        if original.keys()!=query.keys() or edited.keys()!=query.keys():
+        if num == target.bar:
+            protected = {k for k in query if original.get(k) != query[k]}
             continue
-        features = lambda pattern: {(key,v) for key,slot in pattern.items() for v in slot}
-        a,b = features(original),features(query)
-        if len(a & b)<3 or len(a & b) < .8*len(a | b):
+        if original.keys() != edited.keys():
             continue
-        for key,old in original.items():
+        a = _features(original)
+        similar = (original.keys() == query.keys() and len(a & features) >= 3
+                   and len(a & features) >= .8 * len(a | features))
+        for key, old in original.items():
             new = edited[key]
             changed = old ^ new
-            if old!=query[key] or not changed or not changed <= {"SG","SD","SR","BD","HH","HO","HS","HF","RD","RB","CR","CR2"}:
+            if old != query.get(key) or not changed or not changed <= {
+                "SG", "SD", "SR", "BD", "HH", "HO", "HS", "HF", "RD", "RB", "CR", "CR2"
+            }:
                 continue
-            if (len(changed)>2 or len(new & UPPER_VOICES)>2 or len(new & LOWER_VOICES)>2
-                    or len(new & CYMBALS)>1 or len(new & {"SG","SD","SR"})>1):
+            if (len(changed) > 2 or len(new & UPPER_VOICES) > 2 or len(new & LOWER_VOICES) > 2
+                    or len(new & CYMBALS) > 1 or len(new & {"SG", "SD", "SR"}) > 1):
                 continue
-            votes[key][new].append(num)
+            if not _compatible(row, key, old, new, levels):
+                continue
+            if similar or (len(old) == len(new) and _matches_beat(original, query, key, changed)):
+                votes[key][new].append(num)
     results = []
     for (beat,div,pos),choices in sorted(votes.items()):
-        if len(choices)!=1:
+        if len(choices) != 1 or (beat, div, pos) in protected:
             continue
         new,examples = next(iter(choices.items()))
         old = query[beat,div,pos]
