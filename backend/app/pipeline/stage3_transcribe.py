@@ -23,8 +23,8 @@ from app.models.score import (
     VoiceCode,
 )
 from app.pipeline import event_trace as trace
-from app.pipeline.strike_grid import repair_phase, repeated_strokes, stabilize_beats
-from app.pipeline.articulation import paired_toms, hat_details, recover_hat_runs
+from app.pipeline.strike_grid import repair_phase, repeated_strokes, stabilize_beats, adapt_triplet_grid
+from app.pipeline.articulation import paired_toms, hat_details, recover_hat_runs, open_hat_eighths
 from app.pipeline.diagnostics import review_risks
 from app.pipeline.recovery import recover_masked_hits
 from app.pipeline.nuance import refine_articulations
@@ -2449,6 +2449,7 @@ def _recover_wash_cymbal_beats(
     hc_p95: float,
     ev: _Evidence,
     sr: int,
+    mix: Optional[_Evidence] = None,
 ) -> None:
     """Enforce offbeat groove hygiene and recover masked quarter/offbeat cymbal ostinatos.
 
@@ -2520,6 +2521,7 @@ def _recover_wash_cymbal_beats(
             off_med = 0.0
 
         is_off_cur = bar_is_offbeat.get(idx, False)
+        protected = open_hat_eighths(bar, ev, mix)
         for s in (0, 4, 8, 12):
             if s >= len(bar.grid_16):
                 continue
@@ -2540,7 +2542,7 @@ def _recover_wash_cymbal_beats(
                     and att_ratio < 2.2
                     and (s != 0 or att_ratio < 1.15)
                 )
-                if not is_tail_bleed:
+                if not is_tail_bleed or (s in protected and e.v == "HO"):
                     kept_evs.append(e)
             bar.grid_16[s] = kept_evs
 
@@ -3302,6 +3304,7 @@ def transcribe_drums(
         cym_ref_db=cym_ref_db,
         hc_p95=hc_p95,
         ev=ev,
+        mix=ev_mix,
         sr=SR_ANALYSIS,
     )
     _smooth_cymbal_consistency(bars, audio, bar_is_offbeat=bar_is_offbeat, sr=SR_ANALYSIS)
@@ -3313,6 +3316,7 @@ def transcribe_drums(
     refine_articulations(bars, audio, y_kick_click, y_kick_f, ev, ev_mix, SR_ANALYSIS)
     paired_toms(bars, audio["toms"], SR_ANALYSIS)
     hat_details(bars, audio["hh"], SR_ANALYSIS)
+    adapt_triplet_grid(bars, bar_frames)
     trace.grid_snapshot(bars,"final")
     _enrich_sections(sections, bars)
 

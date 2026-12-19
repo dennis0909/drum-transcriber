@@ -213,3 +213,25 @@ def recover_hat_runs(bars, y, sr, drum, mix):
             else:
                 run.append((bar, slots, peaks))
     finish()
+
+
+def open_hat_eighths(bar, drum, mix) -> set[int]:
+    """Keep a measured open hat only when two subsequent eighths confirm the run."""
+    if bar.tuplets or bar.tempo_edit or not drum.available or mix is None or not mix.available:
+        return set()
+    keep = set()
+    for beat, (left, right) in enumerate(zip(bar.beat_times, bar.beat_times[1:])):
+        start = beat * 4
+        tolerance = min(0.03, (right - left) * 0.05)
+        for index, t in ((start, left), (start + 2, (left + right) / 2), (start + 4, right)):
+            hit = next((e for e in bar.grid_16[index] if e.v == "HO"), None)
+            if (hit is None or hit.time_sec is None or hit.confidence < 0.8
+                    or abs(hit.time_sec - t) > tolerance):
+                break
+            if min(drum.at(hit.time_sec, "HH"), mix.at(hit.time_sec, "HH")) < 0.25:
+                break
+        else:
+            # The last hit alone could be a pedal close. Leave it to the
+            # existing tail and pedal checks unless the pattern continues.
+            keep.add(start)
+    return keep

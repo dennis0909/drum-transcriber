@@ -3,6 +3,7 @@
 from bisect import bisect_left
 from statistics import median
 
+from app.models.score import BarData, TupletGroup
 from app.pipeline import event_trace as trace
 
 
@@ -193,3 +194,67 @@ def repeated_strokes(items, duration):
             ):
                 return True
     return False
+
+
+def _subdivision_vote(slots, left, right):
+    """A beat votes once, even if both hands and the kick land together."""
+    if slots[2] or right <= left:
+        return -1  # An eighth on the midpoint cannot be written as a triplet.
+    evidence = False
+    for index, third in ((1, 1 / 3), (3, 2 / 3)):
+        target = left + third * (right - left)
+        for hit in slots[index]:
+            # Every displaced hit must be closer to its new slot. A straight
+            # sixteenth is 1/12 beat away, so stay inside half that distance.
+            if hit.time_sec is None or abs(hit.time_sec - target) > min(0.03, (right - left) / 28):
+                return -1
+            if hit.v != "HF" and hit.confidence >= 0.4:
+                evidence = True
+    return int(evidence)
+
+
+def adapt_triplet_grid(bars: list[BarData], frames: list[dict]) -> None:
+    """Resolve sparse shuffle patterns after articulation and limb decisions.
+
+    Only re-space existing strokes. Never add, merge, revoice or delete them.
+    Dense tuplets and fast doubles already have their own subdivision.
+    """
+    run: list[tuple[BarData, int, int]] = []
+
+    def finish():
+        for i, (bar, beat, vote) in enumerate(run):
+            if vote != 1:
+                continue
+            # Require four independent beats in the local eleven-beat window
+            # and more evidence for thirds than straight subdivisions.
+            votes = [v for _, _, v in run[max(0, i - 5):i + 6]]
+            if votes.count(1) < 4 or votes.count(1) <= votes.count(-1):
+                continue
+            start = beat * 4
+            grid = bar.grid_16[start:start + 4]
+            group = TupletGroup(beat=beat, division=3, hits=[grid[0], grid[1], grid[3]])
+            bar.grid_16[start:start + 4] = [[], [], [], []]
+            bar.tuplets.append(group)
+            bar.tuplets.sort(key=lambda item: item.beat)
+            bar.needs_review = True
+            if "三連音律動" not in bar.review_reason:
+                bar.review_reason = " / ".join(filter(None, (bar.review_reason, "三連音律動")))
+        run.clear()
+
+    previous = None
+    for bar, frame in zip(bars, frames, strict=True):
+        if previous is not None and abs(bar.start_sec - previous) > 0.001:
+            finish()
+        previous = bar.end_sec
+        if bar.is_tacet or bar.tempo_edit or frame.get("tempo_edit") or frame.get("original_beats"):
+            finish()
+            continue
+        occupied = {g.beat for g in bar.tuplets}
+        times = [*bar.beat_times, bar.end_sec]
+        for beat, (left, right) in enumerate(zip(times, times[1:])):
+            if beat in occupied:
+                run.append((bar, beat, 0))
+                continue
+            slots = bar.grid_16[beat * 4:beat * 4 + 4]
+            run.append((bar, beat, _subdivision_vote(slots, left, right)))
+    finish()
